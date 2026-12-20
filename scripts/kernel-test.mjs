@@ -32,6 +32,20 @@ for (const f of features) check(status[f.id]?.ok, `${f.name}: ${status[f.id]?.er
 check(bodies.length === 2, `two parts (got ${bodies.length})`);
 const meshes = meshBodies(bodies);
 check(meshes.every((m) => m.triangles.length > 0 && m.connectors.length > 1), 'meshes and connectors');
+{
+  // Onshape-style implicit connectors: the plate's top face offers its centre, the hole centre and corners
+  const m0 = meshes[0], shape0 = bodies[0].shape;
+  const top = shape0.faces.findIndex((f) => f.geomType === 'PLANE' && f.normalAt(f.center).z > 0.99 && Math.abs(f.center.z - 10) < 1e-6);
+  const onTop = m0.connectors.filter((c) => c.face === top);
+  check(onTop.some((c) => c.id === 'f' + top), 'top face centre connector');
+  check(onTop.some((c) => /circle centre/.test(c.name) && Math.abs(c.origin[0] + 25) < 1e-6 && Math.abs(c.origin[1] + 10) < 1e-6 && c.z[2] > 0.99), 'hole centre on the top face, Z up');
+  check(onTop.filter((c) => /corner/.test(c.name)).length >= 4, 'corners on the top face');
+  const cyl = m0.connectors.find((c) => /Cylinder Ø10.00: axis centre/.test(c.name));
+  check(cyl && Math.abs(cyl.origin[2] - 5) < 1e-6 && Math.abs(Math.abs(cyl.z[2]) - 1) < 1e-6, 'hole cylinder axis centre at mid depth: ' + JSON.stringify(cyl));
+  const ends = m0.connectors.filter((c) => /Cylinder Ø10.00: end centre/.test(c.name));
+  check(ends.length === 2 && ends.every((c) => Math.sign(c.z[2]) === Math.sign(c.origin[2] - 5)), 'hole end centres point out of the hole');
+  check(m0.connectors.some((c) => c.legacy && /^e\d+$/.test(c.id)), 'legacy circle connectors kept');
+}
 check(meshes.every((m, i) => m.faceGroups.map((g) => g.faceId).join() === bodies[i].shape.faces.map((_, k) => k).join()), 'face groups carry face indices');
 
 // sketch on a face: faces are picked on the model as built just before the sketch, like the UI does

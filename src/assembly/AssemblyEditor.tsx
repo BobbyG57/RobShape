@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import * as THREE from 'three';
 import { icons } from '../components/icons';
 import { kernel } from '../kernel/client';
-import type { Connector } from '../kernel/types';
+import type { Connector, MeshPart } from '../kernel/types';
 import {
   nextName,
   sourceKey,
@@ -12,16 +12,17 @@ import {
   type Group,
   type Instance,
   type Mate,
+  type MateConnector,
   type MateType,
   type RsDocument,
 } from '../model/document';
 import { storeImport } from '../model/store';
 import type { PartInfo } from '../model/useParts';
 import type { Viewer } from '../viewer/Viewer';
-import { buildPartObject, faceOfTriangle } from '../viewer/meshObject';
+import { buildPartObject, faceGeometry, faceOfTriangle } from '../viewer/meshObject';
 import { DialogFrame, NumberField, Segmented, Toolbar, type ToolDef } from '../ui/Toolbar';
 import { Filter, Section } from '../ui/ListParts';
-import { connFrame, dofFrame, dofLabel, MATE_DOF, solve, type ConnLookup, type Solved } from './solver';
+import { connFrame, dofFrame, dofLabel, explicitConnector, MATE_DOF, solve, type ConnLookup, type Solved } from './solver';
 
 export const MATE_LABEL: Record<MateType, string> = { fastened: 'Fastened', revolute: 'Revolute', slider: 'Slider', planar: 'Planar' };
 const DOF_LIMITS: Partial<Record<MateType, { min: number; max: number; unit: string; label: string }>> = {
@@ -31,11 +32,32 @@ const DOF_LIMITS: Partial<Record<MateType, { min: number; max: number; unit: str
 const COLOR_A = 0xf0c75e;
 const COLOR_B = 0x7fa9ee;
 const COLOR_BAD = 0xd64545;
+const COLOR_HOVER = 0x9dbdf3;
+const COLOR_MC = 0x2b6fdb;
+/** Pixels: how close the pointer must be to a connector point for it to win over the face centre. */
+const SNAP_PX = 14;
 
 interface Draft {
   m: Mate;
   isNew: boolean;
   active: 'a' | 'b' | null;
+}
+interface McDraft {
+  mc: MateConnector;
+  isNew: boolean;
+  picking: boolean;
+}
+/** Parts just inserted that follow the pointer until a click drops them (like Onshape's insert). */
+interface Placing {
+  ids: string[];
+  T0: Map<string, THREE.Matrix4>;
+  center: THREE.Vector3;
+  plane: THREE.Plane;
+}
+interface HoverConn {
+  inst: string;
+  conn: string;
+  face: number;
 }
 
 interface Props {
@@ -56,14 +78,24 @@ interface Props {
 
 export function AssemblyEditor(p: Props) {
   const { asm, viewer, parts } = p;
+  const asmConnectors = useMemo(() => asm.connectors ?? [], [asm.connectors]);
   const [selected, setSelected] = useState<string[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [mcDraft, setMcDraft] = useState<McDraft | null>(null);
+  const [placing, setPlacing] = useState<Placing | null>(null);
   const [inserting, setInserting] = useState(false);
   const [importing, setImporting] = useState<string | null>(null);
-  const [hoverConn, setHoverConn] = useState<{ inst: string; conn: string } | null>(null);
+  const [hoverConn, setHoverConn] = useState<HoverConn | null>(null);
+  const [listHover, setListHover] = useState<string[]>([]);
+  const [menu, setMenu] = useState<{ x: number; y: number; ids: string[] } | null>(null);
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const mcDraftRef = useRef(mcDraft);
+  mcDraftRef.current = mcDraft;
+  const placingRef = useRef(placing);
+  placingRef.current = placing;
   const fileInput = useRef<HTMLInputElement>(null);
+  const busy = !!draft || !!mcDraft;
 
   const withAsm = useCallback(
     (fn: (a: Assembly) => Assembly) => (d: RsDocument) => ({ ...d, tabs: d.tabs.map((t) => (t.id === asm.id && t.kind === 'assembly' ? fn(t) : t)) }),
@@ -72,21 +104,44 @@ export function AssemblyEditor(p: Props) {
   const commitAsm = (fn: (a: Assembly) => Assembly) => p.commitDoc(withAsm(fn));
   const mutateAsm = (fn: (a: Assembly) => Assembly) => p.mutateDoc(withAsm(fn));
 
-  // ---------- solving ----------
+  // ---------- connectors and solving ----------
   const meshOf = useCallback((inst: Instance) => parts.byKey.get(sourceKey(inst.source))?.mesh ?? null, [parts]);
   const byId = useMemo(() => new Map(asm.instances.map((i) => [i.id, i])), [asm.instances]);
-  const conn: ConnLookup = useCallback(
-    (instId, connId) => {
+  /** Explicit mate connectors, with the one being edited swapped in. */
+  const mcs = useMemo(() => {
+    let list = asmConnectors;
+    if (mcDraft) list = mcDraft.isNew ? [...list, mcDraft.mc] : list.map((c) => (c.id === mcDraft.mc.id ? mcDraft.mc : c));
+    return new Map(list.filter((c) => !c.suppressed).map((c) => [c.id, c]));
+  }, [asmConnectors, mcDraft]);
+  const implicitConn = useCallback(
+    (instId: string, connId: string) => {
       const inst = byId.get(instId);
       return inst ? meshOf(inst)?.connectors.find((c) => c.id === connId) : undefined;
     },
     [byId, meshOf],
   );
+  const conn: ConnLookup = useCallback(
+    (instId, connId) => {
+      if (connId.startsWith('mc:')) {
+        const mc = mcs.get(connId.slice(3));
+        if (!mc || mc.inst !== instId) return undefined;
+        const base = implicitConn(instId, mc.base);
+        return base ? explicitConnector(mc, base) : undefined;
+      }
+      return implicitConn(instId, connId);
+    },
+    [mcs, implicitConn],
+  );
   const mates = useMemo(() => {
     if (!draft || !draft.m.a?.inst || !draft.m.b?.inst) return asm.mates.filter((m) => !draft || draft.isNew || m.id !== draft.m.id);
     return draft.isNew ? [...asm.mates, draft.m] : asm.mates.map((m) => (m.id === draft.m.id ? draft.m : m));
   }, [asm.mates, draft]);
-  const solved: Solved = useMemo(() => solve(asm.instances, mates, asm.groups, conn), [asm.instances, mates, asm.groups, conn]);
+  // Onshape: the first-picked part moves to the second, so anchor on the second part while previewing.
+  const prefer = draft?.m.b?.inst ? draft.m.b.inst : null;
+  const solved: Solved = useMemo(
+    () => solve(asm.instances, mates, asm.groups, conn, { prefer: prefer ? [prefer] : [] }),
+    [asm.instances, mates, asm.groups, conn, prefer],
+  );
   const solvedRef = useRef(solved);
   solvedRef.current = solved;
 
@@ -113,13 +168,14 @@ export function AssemblyEditor(p: Props) {
       const W = solved.world.get(o.id);
       if (W) o.object.matrix.copy(W);
       o.object.matrixWorldNeedsUpdate = true;
+      o.object.visible = !byId.get(o.id)?.hidden;
     }
-  }, [objects, solved]);
-  // refit whenever parts are added (insert, import, or meshes arriving after a reload)
+  }, [objects, solved, byId]);
+  // refit whenever parts arrive without a placement step (first insert, meshes arriving after a reload)
   const shown = useRef(0);
   useEffect(() => {
     viewer.setBodies(objects);
-    if (objects.length > shown.current) viewer.fit();
+    if (objects.length > shown.current && !placingRef.current) viewer.fit();
     shown.current = objects.length;
   }, [viewer, objects]);
   useEffect(() => () => viewer.setBodies([]), [viewer]);
@@ -128,20 +184,21 @@ export function AssemblyEditor(p: Props) {
     return () => viewer.setPlanesVisible(true);
   }, [viewer]);
 
-  // colours: selection, mate sides, conflicts
+  // colours: selection, list hover, mate sides, conflicts
   useEffect(() => {
     const tints = new Map<string, number>();
     for (const m of asm.mates) if (solved.status.get(m.id) === 'conflict') { tints.set(m.a.inst, COLOR_BAD); tints.set(m.b.inst, COLOR_BAD); }
+    for (const id of listHover) tints.set(id, COLOR_HOVER);
     if (draft?.m.a?.inst) tints.set(draft.m.a.inst, COLOR_A);
     if (draft?.m.b?.inst) tints.set(draft.m.b.inst, COLOR_B);
     viewer.setTints(tints);
-    viewer.setSelection(draft ? [] : selected);
-  }, [viewer, solved, asm.mates, draft, selected, objects]);
+    viewer.setSelection(busy ? [] : selected);
+  }, [viewer, solved, asm.mates, draft, busy, selected, objects, listHover]);
   useEffect(() => () => viewer.setTints(new Map()), [viewer]);
 
   useEffect(() => {
     viewer.onPick = (id, additive) => {
-      if (draftRef.current) return;
+      if (draftRef.current || mcDraftRef.current || placingRef.current) return;
       setSelected((sel) => {
         if (!id) return additive ? sel : [];
         if (additive) return sel.includes(id) ? sel.filter((s) => s !== id) : [...sel, id];
@@ -153,41 +210,98 @@ export function AssemblyEditor(p: Props) {
     };
   }, [viewer]);
 
-  // ---------- mate connector overlay ----------
+  // ---------- connector candidates (Onshape's implicit mate connectors) ----------
+  /** Connectors offered while hovering `face` of an instance: that face's points plus the instance's explicit connectors. */
+  const candidates = (instId: string, face: number, withExplicit: boolean): Connector[] => {
+    const inst = byId.get(instId);
+    const mesh = inst && meshOf(inst);
+    if (!mesh) return [];
+    const perFace = mesh.connectors.some((c) => c.legacy); // meshes made before per-face connectors have no legacy entries
+    let implicit: Connector[];
+    if (perFace) {
+      const live = mesh.connectors.filter((c) => !c.legacy);
+      const onFace = face >= 0 ? live.filter((c) => c.face === face) : [];
+      implicit = onFace.length ? onFace : live.filter((c) => c.face === undefined || face < 0);
+      if (!implicit.length) implicit = live;
+    } else implicit = mesh.connectors;
+    if (!withExplicit) return implicit;
+    const explicit = [...mcs.values()].filter((mc) => mc.inst === instId).flatMap((mc) => conn(instId, 'mc:' + mc.id) ?? []);
+    return [...explicit, ...implicit];
+  };
+  const pickConnector = (e: PointerEvent, withExplicit: boolean): HoverConn | null => {
+    const hit = viewer.hitBody(e);
+    if (!hit) return null;
+    const inst = byId.get(hit.bodyId);
+    const mesh = inst && meshOf(inst);
+    const W = solvedRef.current.world.get(hit.bodyId);
+    if (!mesh || !W) return null;
+    const face = faceOfTriangle(mesh, hit.faceIndex);
+    const list = candidates(hit.bodyId, face, withExplicit);
+    if (!list.length) return null;
+    const r = viewer.renderer.domElement.getBoundingClientRect();
+    const mx = e.clientX - r.left, my = e.clientY - r.top;
+    // Nearest point on screen; the face's own centre wins unless the pointer is right on another point.
+    let best: Connector | null = null, bs = Infinity;
+    for (const c of list) {
+      const [sx, sy] = viewer.toScreen(new THREE.Vector3(...c.origin).applyMatrix4(W));
+      let s = Math.hypot(sx - mx, sy - my);
+      if (s > SNAP_PX && c.face === face && /^f\d+$/.test(c.id)) s = SNAP_PX + s * 0.01;
+      if (s < bs) { bs = s; best = c; }
+    }
+    return best ? { inst: hit.bodyId, conn: best.id, face } : null;
+  };
+
+  // ---------- overlay: connector triads, hover dots, hovered face ----------
+  const hiddenKey = asm.instances.filter((i) => i.hidden).map((i) => i.id).join();
   useEffect(() => {
-    if (!draft) return;
     const g = new THREE.Group();
-    const triads: THREE.Group[] = [];
-    const show = (ref: { inst: string; conn: string } | null | undefined, color: number) => {
-      if (!ref?.inst) return;
+    const triads: { t: THREE.Group; base: THREE.Matrix4; px: number }[] = [];
+    const show = (ref: { inst: string; conn: string } | null | undefined, color: number, px = 45, opacity = 1) => {
+      if (!ref?.inst || !ref.conn) return;
       const c = conn(ref.inst, ref.conn);
       const W = solved.world.get(ref.inst);
       if (!c || !W) return;
-      const t = makeTriad(color);
-      t.userData.base = W.clone().multiply(connFrame(c));
-      triads.push(t);
+      const t = makeTriad(color, opacity);
+      triads.push({ t, base: W.clone().multiply(connFrame(c)), px });
       g.add(t);
     };
-    show(draft.m.a, COLOR_A);
-    show(draft.m.b, COLOR_B);
-    if (hoverConn && draft.active) {
+    // explicit mate connectors stay visible, small, like Onshape
+    for (const mc of mcs.values()) {
+      if (byId.get(mc.inst)?.hidden || mc.id === mcDraft?.mc.id) continue;
+      show({ inst: mc.inst, conn: 'mc:' + mc.id }, COLOR_MC, 26, 0.75);
+    }
+    if (draft) {
+      show(draft.m.a, COLOR_A);
+      show(draft.m.b, COLOR_B);
+    }
+    if (mcDraft?.mc.base) show({ inst: mcDraft.mc.inst, conn: 'mc:' + mcDraft.mc.id }, COLOR_MC, 55);
+    const picking = (draft && draft.active) || mcDraft?.picking;
+    if (hoverConn && picking) {
+      const W = solved.world.get(hoverConn.inst);
       const inst = byId.get(hoverConn.inst);
       const mesh = inst && meshOf(inst);
-      const W = solved.world.get(hoverConn.inst);
-      if (mesh && W) {
-        const pts = mesh.connectors.map((c) => new THREE.Vector3(...c.origin).applyMatrix4(W));
+      if (W && mesh) {
+        const fg = hoverConn.face >= 0 ? faceGeometry(mesh, hoverConn.face) : null;
+        if (fg) {
+          const f = new THREE.Mesh(fg, new THREE.MeshBasicMaterial({ color: COLOR_HOVER, transparent: true, opacity: 0.45, depthTest: false, side: THREE.DoubleSide }));
+          f.matrixAutoUpdate = false;
+          f.matrix.copy(W);
+          f.renderOrder = 11;
+          g.add(f);
+        }
+        const pts = candidates(hoverConn.inst, hoverConn.face, !!draft).map((c) => new THREE.Vector3(...c.origin).applyMatrix4(W));
         const dots = new THREE.Points(
           new THREE.BufferGeometry().setFromPoints(pts),
-          new THREE.PointsMaterial({ color: 0x2b6fdb, size: 7, sizeAttenuation: false, depthTest: false, transparent: true, opacity: 0.8 }),
+          new THREE.PointsMaterial({ color: 0x1f5bc4, size: 7, sizeAttenuation: false, depthTest: false, transparent: true, opacity: 0.9 }),
         );
         dots.renderOrder = 12;
         g.add(dots);
       }
-      show(hoverConn, 0x9dbdf3);
+      show(hoverConn, 0x1f5bc4, 45);
     }
     const scale = () => {
-      const s = viewer.pixelSize() * 45;
-      for (const t of triads) t.matrix.copy(t.userData.base).multiply(new THREE.Matrix4().makeScale(s, s, s));
+      const s = viewer.pixelSize();
+      for (const { t, base, px } of triads) t.matrix.copy(base).multiply(new THREE.Matrix4().makeScale(s * px, s * px, s * px));
     };
     scale();
     viewer.overlay.add(g);
@@ -200,90 +314,157 @@ export function AssemblyEditor(p: Props) {
         ((c as THREE.Mesh).material as THREE.Material | undefined)?.dispose?.();
       });
     };
-  }, [viewer, draft, hoverConn, solved, conn, byId, meshOf]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewer, draft, mcDraft, hoverConn, solved, conn, mcs, byId, meshOf, hiddenKey]);
 
-  // ---------- viewport interaction: connector picking and dragging ----------
-  const nearestConn = (instId: string, point: THREE.Vector3, normal: THREE.Vector3 | null, faceIndex: number, object: THREE.Mesh): Connector | null => {
-    const inst = byId.get(instId);
-    const mesh = inst && meshOf(inst);
-    const W = solvedRef.current.world.get(instId);
-    if (!mesh || !W) return null;
-    const face = faceOfTriangle(mesh, faceIndex);
-    void object;
-    const local = point.clone().applyMatrix4(W.clone().invert());
-    const nLocal = normal ? normal.clone().transformDirection(W.clone().invert()) : null;
-    let best: Connector | null = null, bs = Infinity;
-    for (const c of mesh.connectors) {
-      let s = local.distanceTo(new THREE.Vector3(...c.origin));
-      if (c.face !== undefined && c.face === face) s -= 1e6; // the clicked face's own connector wins
-      if (nLocal && nLocal.dot(new THREE.Vector3(...c.z)) > 0.7) s -= 12;
-      if (s < bs) { bs = s; best = c; }
-    }
-    return best;
-  };
-
-  // kept outside the effect: the effect re-runs while dragging (instances change) and must not lose the drag
-  const dragRef = useRef<{ move: (e: PointerEvent) => void; started: boolean; locked?: string } | null>(null);
+  // while picking connectors only the hovered face lights up (Onshape), not the whole part
+  const pickingConn = !!(draft?.active || mcDraft?.picking);
   useEffect(() => {
-    viewer.interaction = {
-      hover(e) {
-        const d = draftRef.current;
-        const hit = viewer.hitBody(e);
-        if (d?.active) {
-          const c = hit && nearestConn(hit.bodyId, hit.point, hit.normal, hit.faceIndex, hit.object);
-          setHoverConn(hit && c ? { inst: hit.bodyId, conn: c.id } : null);
-          viewer.setCursor(hit ? 'crosshair' : '');
-        } else viewer.setCursor(hit ? 'pointer' : '');
-      },
-      leave() {
-        setHoverConn(null);
-      },
-      click(e) {
-        const d = draftRef.current;
-        if (!d) return false;
-        if (!d.active) return true;
-        const hit = viewer.hitBody(e);
-        const c = hit && nearestConn(hit.bodyId, hit.point, hit.normal, hit.faceIndex, hit.object);
-        if (!hit || !c) return true;
-        const other = d.m[d.active === 'a' ? 'b' : 'a'];
-        if (other?.inst === hit.bodyId) {
-          p.onToast('Pick a mate connector on a different part');
-          return true;
+    viewer.bodyHover = !pickingConn;
+    return () => {
+      viewer.bodyHover = true;
+    };
+  }, [viewer, pickingConn]);
+
+  // ---------- viewport interaction ----------
+  // The handlers live in a ref that is refreshed every render, so they always see current state;
+  // the drag itself is kept outside so re-renders while dragging do not lose it.
+  const dragRef = useRef<{ move: (e: PointerEvent) => void; started: boolean; locked?: string } | null>(null);
+  const handlers = useRef<Required<Pick<NonNullable<Viewer['interaction']>, 'hover' | 'leave' | 'click' | 'down' | 'move' | 'up'>>>(null!);
+  handlers.current = {
+    hover(e) {
+      const pl = placingRef.current;
+      if (pl) {
+        const q = viewer.ray(e).ray.intersectPlane(pl.plane, new THREE.Vector3());
+        if (q) {
+          const d = q.sub(pl.center);
+          const move = new THREE.Matrix4().makeTranslation(d.x, d.y, d.z);
+          mutateAsm((a) => ({ ...a, instances: a.instances.map((i) => (pl.T0.has(i.id) ? { ...i, T: move.clone().multiply(pl.T0.get(i.id)!).toArray() } : i)) }));
         }
-        const m = { ...d.m, [d.active]: { inst: hit.bodyId, conn: c.id } };
-        setDraft({ ...d, m, active: !m.a?.inst ? 'a' : !m.b?.inst ? 'b' : null });
-        setHoverConn(null);
+        viewer.setCursor('copy');
+        return;
+      }
+      const d = draftRef.current, mc = mcDraftRef.current;
+      if (d?.active || mc?.picking) {
+        const h = pickConnector(e, !!d);
+        setHoverConn((old) => (old?.inst === h?.inst && old?.conn === h?.conn && old?.face === h?.face ? old : h));
+        viewer.setCursor(h ? 'crosshair' : '');
+      } else viewer.setCursor(viewer.hitBody(e) ? 'pointer' : '');
+    },
+    leave() {
+      setHoverConn(null);
+    },
+    click(e) {
+      if (placingRef.current) {
+        finishPlacing();
         return true;
-      },
-      down(e) {
-        if (draftRef.current) return false;
-        const hit = viewer.hitBody(e);
-        if (!hit) return false;
-        dragRef.current = beginDrag(hit.bodyId, hit.point, e);
-        return !!dragRef.current;
-      },
-      move(e) {
-        const drag = dragRef.current;
-        if (!drag) return;
-        if (!drag.started) {
-          drag.started = true;
-          if (drag.locked) p.onToast(drag.locked);
-          else p.checkpoint();
+      }
+      const mc = mcDraftRef.current;
+      if (mc) {
+        if (!mc.picking) return true;
+        const h = pickConnector(e, false);
+        if (h) {
+          setMcDraft({ ...mc, picking: false, mc: { ...mc.mc, inst: h.inst, base: h.conn } });
+          setHoverConn(null);
         }
-        if (!drag.locked) drag.move(e);
-      },
-      up() {
-        const drag = dragRef.current;
-        if (drag?.started && !drag.locked) setTimeout(() => mutateAsm((a) => bake(a, solvedRef.current)));
-        dragRef.current = null;
-      },
+        return true;
+      }
+      const d = draftRef.current;
+      if (!d) return false;
+      if (!d.active) return true;
+      const h = pickConnector(e, true);
+      if (!h) return true;
+      const other = d.m[d.active === 'a' ? 'b' : 'a'];
+      if (other?.inst === h.inst) {
+        p.onToast('Pick a mate connector on a different part');
+        return true;
+      }
+      const m = { ...d.m, [d.active]: { inst: h.inst, conn: h.conn } };
+      setDraft({ ...d, m, active: !m.a?.inst ? 'a' : !m.b?.inst ? 'b' : null });
+      setHoverConn(null);
+      return true;
+    },
+    down(e) {
+      if (draftRef.current || mcDraftRef.current || placingRef.current) return false;
+      const hit = viewer.hitBody(e);
+      if (!hit) return false;
+      dragRef.current = beginDrag(hit.bodyId, hit.point, e);
+      return !!dragRef.current;
+    },
+    move(e) {
+      const drag = dragRef.current;
+      if (!drag) return;
+      if (!drag.started) {
+        drag.started = true;
+        if (drag.locked) p.onToast(drag.locked);
+        else p.checkpoint();
+      }
+      if (!drag.locked) drag.move(e);
+    },
+    up() {
+      const drag = dragRef.current;
+      if (drag?.started && !drag.locked) setTimeout(() => mutateAsm((a) => bake(a, solvedRef.current)));
+      dragRef.current = null;
+    },
+  };
+  useEffect(() => {
+    const h = handlers;
+    viewer.interaction = {
+      hover: (e) => h.current.hover(e),
+      leave: () => h.current.leave(),
+      click: (e) => h.current.click(e),
+      down: (e) => h.current.down(e),
+      move: (e) => h.current.move(e),
+      up: (e) => h.current.up(e),
     };
     return () => {
       viewer.interaction = null;
       viewer.setCursor('');
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewer, byId, meshOf]);
+  }, [viewer]);
+
+  // right click (without dragging the view) opens the context menu, like Onshape
+  const menuRef = useRef<(e: PointerEvent) => void>(() => {});
+  menuRef.current = (e: PointerEvent) => {
+    if (busy || placingRef.current) return;
+    const hit = viewer.hitBody(e);
+    let ids = selected;
+    if (hit && !selected.includes(hit.bodyId)) {
+      ids = [hit.bodyId];
+      setSelected(ids);
+    }
+    if (!hit && !asm.instances.some((i) => i.hidden)) return;
+    setMenu({ x: e.clientX, y: e.clientY, ids: hit ? ids : [] });
+  };
+  useEffect(() => {
+    const el = viewer.renderer.domElement;
+    let at: { x: number; y: number } | null = null;
+    const down = (e: PointerEvent) => {
+      if (e.button === 2) at = { x: e.clientX, y: e.clientY };
+    };
+    const up = (e: PointerEvent) => {
+      if (e.button === 2 && at && Math.hypot(e.clientX - at.x, e.clientY - at.y) < 4) menuRef.current(e);
+      at = null;
+    };
+    el.addEventListener('pointerdown', down);
+    el.addEventListener('pointerup', up);
+    return () => {
+      el.removeEventListener('pointerdown', down);
+      el.removeEventListener('pointerup', up);
+    };
+  }, [viewer]);
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: Event) => {
+      if (!(e.target as HTMLElement).closest?.('.ctx-menu')) setMenu(null);
+    };
+    window.addEventListener('pointerdown', close, true);
+    window.addEventListener('wheel', close, true);
+    return () => {
+      window.removeEventListener('pointerdown', close, true);
+      window.removeEventListener('wheel', close, true);
+    };
+  }, [menu]);
 
   /**
    * Drag a part: moves the first non-fastened mate between it and its fixed parent (revolute: angle,
@@ -384,35 +565,58 @@ export function AssemblyEditor(p: Props) {
     };
   }
 
-  // ---------- inserting ----------
-  const placementOffset = (count: number) => {
-    if (!count) return new THREE.Matrix4();
-    const box = new THREE.Box3();
-    for (const o of objects) box.expandByObject(o.object);
-    return box.isEmpty() ? new THREE.Matrix4() : new THREE.Matrix4().makeTranslation(box.max.x + 30, 0, 0);
-  };
-
-  const insertParts = (list: PartInfo[], keepLayout: boolean, a?: Assembly) => {
-    const base = a ?? asm;
-    const offset = placementOffset(base.instances.length);
+  // ---------- inserting and placing ----------
+  /**
+   * Add instances. The first part of an empty assembly is fixed at the origin (as in Onshape); later parts
+   * keep their own layout (STEP files) or are laid out side by side, and then follow the pointer until a click
+   * drops them.
+   */
+  const insertParts = (list: PartInfo[], keepLayout: boolean, base: Assembly) => {
     const names = base.instances.map((i) => i.name);
     const added: Instance[] = [];
+    const box = new THREE.Box3();
     let shift = 0;
     for (const part of list) {
       let n = 1;
       while (names.includes(`${part.name} <${n}>`)) n++;
       names.push(`${part.name} <${n}>`);
-      let T = offset.clone();
-      if (!keepLayout && part.mesh) {
-        // lay separate parts out along X so they do not overlap
-        const bb = new THREE.Box3().setFromArray(part.mesh.vertices);
-        T = new THREE.Matrix4().makeTranslation(shift - bb.min.x, 0, 0).premultiply(offset);
+      let T = new THREE.Matrix4();
+      const bb = part.mesh ? new THREE.Box3().setFromArray(part.mesh.vertices) : null;
+      if (!keepLayout && bb) {
+        T = new THREE.Matrix4().makeTranslation(shift - bb.min.x, 0, 0);
         shift += bb.max.x - bb.min.x + 20;
       }
+      if (bb) box.union(bb.clone().applyMatrix4(T));
       added.push({ id: uid('i'), name: `${part.name} <${n}>`, source: part.source, fixed: base.instances.length === 0 && added.length === 0, T: T.toArray() });
     }
-    return { ...base, instances: [...base.instances, ...added] };
+    return { asm: { ...base, instances: [...base.instances, ...added] }, added, box };
   };
+  const insertAndPlace = (list: PartInfo[], keepLayout: boolean, docFn?: (d: RsDocument) => RsDocument) => {
+    finishPlacing();
+    const first = asm.instances.length === 0;
+    const r = insertParts(list, keepLayout, asm);
+    p.commitDoc((d) => withAsm(() => r.asm)(docFn ? docFn(d) : d));
+    // select what came in, so Fix or Group (e.g. to keep a STEP file's layout) is one click away
+    setSelected(r.added.map((i) => i.id));
+    if (first || r.box.isEmpty()) return;
+    // follow the pointer on a screen-facing plane through the middle of the assembly
+    const sceneBox = new THREE.Box3();
+    for (const o of objects) if (o.object.visible) sceneBox.expandByObject(o.object);
+    const through = sceneBox.isEmpty() ? new THREE.Vector3() : sceneBox.getCenter(new THREE.Vector3());
+    const n = viewer.camera.getWorldDirection(new THREE.Vector3());
+    setPlacing({
+      ids: r.added.map((i) => i.id),
+      T0: new Map(r.added.map((i) => [i.id, new THREE.Matrix4().fromArray(i.T)])),
+      center: r.box.getCenter(new THREE.Vector3()),
+      plane: new THREE.Plane().setFromNormalAndCoplanarPoint(n, through),
+    });
+  };
+  function finishPlacing() {
+    if (!placingRef.current) return;
+    placingRef.current = null;
+    setPlacing(null);
+    viewer.setCursor('');
+  }
 
   const importFiles = async (files: FileList | File[]) => {
     for (const file of Array.from(files)) {
@@ -426,11 +630,8 @@ export function AssemblyEditor(p: Props) {
         const id = uid('imp');
         await storeImport(id, meshes);
         const name = file.name.replace(/\.(step|stp)$/i, '');
-        const infos: PartInfo[] = meshes.map((m) => ({ source: { kind: 'import', file: id, part: m.id }, name: m.name, mesh: m }));
-        p.commitDoc((d) => {
-          const imports = [...d.imports, { id, name, fileName: file.name, parts: meshes.map((m) => ({ id: m.id, name: m.name })) }];
-          return withAsm((a) => insertParts(infos, true, a))({ ...d, imports });
-        });
+        const infos: PartInfo[] = meshes.map((m: MeshPart) => ({ source: { kind: 'import', file: id, part: m.id }, name: m.name, mesh: m }));
+        insertAndPlace(infos, true, (d) => ({ ...d, imports: [...d.imports, { id, name, fileName: file.name, parts: meshes.map((m) => ({ id: m.id, name: m.name })) }] }));
         p.onToast(`Imported ${file.name}: ${meshes.length} part${meshes.length === 1 ? '' : 's'}`);
       } catch (err) {
         p.onToast(`Could not import ${file.name}: ${err instanceof Error ? err.message : err}`);
@@ -468,18 +669,27 @@ export function AssemblyEditor(p: Props) {
     };
   }, [viewer]);
 
+  const hint = importing
+    ? `Importing ${importing}…`
+    : placing
+      ? 'Click to place the inserted part (Esc leaves it where it is).'
+      : mcDraft?.picking
+        ? 'Hover a face to see its points (centre, hole centres, corners, edge midpoints), then click one.'
+        : draft?.active
+          ? 'Hover a face to see its mate connectors, then click one. Hold the pointer on a point to snap to it.'
+          : 'Drag a part to move it along its free mate. Right-click a part for more. Drop STEP files here to import them.';
   useEffect(() => {
-    p.onHint(importing ? `Importing ${importing}…` : draft?.active ? 'Hover a part to see its mate connectors, then click one.' : 'Drag a part to move it along its free mate. Drop STEP files here to import them.');
+    p.onHint(hint);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [importing, draft?.active]);
+  }, [hint]);
   useEffect(() => () => p.onHint(''), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---------- mates ----------
   const newMate = (type: MateType) => {
-    if (draft) return;
+    if (busy) return;
+    finishPlacing();
     setInserting(false);
     const lim = DOF_LIMITS[type];
-    const sel = selected.filter((id) => byId.has(id));
     const m: Mate = {
       id: uid('m'),
       name: nextName(MATE_LABEL[type], asm.mates.map((x) => x.name)),
@@ -491,12 +701,11 @@ export function AssemblyEditor(p: Props) {
       value: 0,
       ...(lim ? { min: lim.min, max: lim.max } : {}),
     };
-    void sel;
     setDraft({ m, isNew: true, active: 'a' });
   };
   const editMate = (id: string) => {
     const m = asm.mates.find((x) => x.id === id);
-    if (m && !draft) setDraft({ m: structuredClone(m), isNew: false, active: null });
+    if (m && !busy) setDraft({ m: structuredClone(m), isNew: false, active: null });
   };
   const acceptMate = () => {
     const d = draftRef.current;
@@ -506,16 +715,64 @@ export function AssemblyEditor(p: Props) {
     setDraft(null);
     setHoverConn(null);
   };
+  const cancelMate = () => {
+    setDraft(null);
+    setHoverConn(null);
+  };
   const updMate = (patch: Partial<Mate>) => setDraft((d) => (d ? { ...d, m: { ...d.m, ...patch } } : d));
 
-  // ---------- fix / group / delete ----------
+  // ---------- explicit mate connectors ----------
+  const newMateConnector = (inst?: string) => {
+    if (busy) return;
+    finishPlacing();
+    setInserting(false);
+    const mc: MateConnector = {
+      id: uid('mc'),
+      name: nextName('Mate connector', asmConnectors.map((x) => x.name)),
+      inst: inst ?? '',
+      base: '',
+      offset: [0, 0, 0],
+      angle: 0,
+      flip: false,
+      rot90: 0,
+    };
+    setMcDraft({ mc, isNew: true, picking: true });
+  };
+  const editMateConnector = (id: string) => {
+    const mc = asmConnectors.find((x) => x.id === id);
+    if (mc && !busy) setMcDraft({ mc: structuredClone(mc), isNew: false, picking: false });
+  };
+  const acceptMateConnector = () => {
+    const d = mcDraftRef.current;
+    if (!d || !d.mc.base) return;
+    commitAsm((a) =>
+      bake(
+        { ...a, connectors: d.isNew ? [...(a.connectors ?? []), d.mc] : (a.connectors ?? []).map((c) => (c.id === d.mc.id ? d.mc : c)) },
+        solvedRef.current,
+      ),
+    );
+    setMcDraft(null);
+    setHoverConn(null);
+  };
+  const cancelMateConnector = () => {
+    setMcDraft(null);
+    setHoverConn(null);
+  };
+  const updMc = (patch: Partial<MateConnector>) => setMcDraft((d) => (d ? { ...d, mc: { ...d.mc, ...patch } } : d));
+  const deleteMateConnector = (id: string) => {
+    const used = asm.mates.filter((m) => m.a.conn === 'mc:' + id || m.b.conn === 'mc:' + id);
+    commitAsm((a) => ({ ...a, connectors: (a.connectors ?? []).filter((c) => c.id !== id) }));
+    if (used.length) p.onToast(`${used.map((m) => m.name).join(', ')} lost ${used.length === 1 ? 'its' : 'their'} connector and now show${used.length === 1 ? 's' : ''} an error`);
+  };
+
+  // ---------- fix / group / hide / delete ----------
   const toggleFix = (ids: string[]) => {
     if (!ids.length) return p.onToast('Select parts to fix or unfix');
     const fix = ids.some((id) => !byId.get(id)?.fixed);
     commitAsm((a) => bake({ ...a, instances: a.instances.map((i) => (ids.includes(i.id) ? { ...i, fixed: fix } : i)) }, solvedRef.current));
   };
-  const makeGroup = () => {
-    const ids = selected.filter((id) => byId.has(id));
+  const makeGroup = (list = selected) => {
+    const ids = list.filter((id) => byId.has(id));
     if (ids.length < 2) return p.onToast('Select two or more parts to group (Shift+click)');
     const W0inv = solved.world.get(ids[0])!.clone().invert();
     const rel: Record<string, number[]> = {};
@@ -523,6 +780,10 @@ export function AssemblyEditor(p: Props) {
     const g: Group = { id: uid('g'), name: nextName('Group', asm.groups.map((x) => x.name)), members: ids, rel };
     commitAsm((a) => bake({ ...a, groups: [...a.groups, g] }, solvedRef.current));
   };
+  const ungroup = (ids: string[]) => commitAsm((a) => ({ ...a, groups: a.groups.filter((g) => !g.members.some((m) => ids.includes(m))) }));
+  const setHidden = (ids: string[] | 'all', hidden: boolean) =>
+    commitAsm((a) => ({ ...a, instances: a.instances.map((i) => (ids === 'all' || ids.includes(i.id) ? { ...i, hidden } : i)) }));
+  const isolate = (ids: string[]) => commitAsm((a) => ({ ...a, instances: a.instances.map((i) => ({ ...i, hidden: !ids.includes(i.id) })) }));
   const deleteInstances = (ids: string[]) => {
     setSelected((s) => s.filter((x) => !ids.includes(x)));
     commitAsm((a) => ({
@@ -530,6 +791,7 @@ export function AssemblyEditor(p: Props) {
       instances: a.instances.filter((i) => !ids.includes(i.id)),
       mates: a.mates.filter((m) => !ids.includes(m.a.inst) && !ids.includes(m.b.inst)),
       groups: a.groups.map((g) => ({ ...g, members: g.members.filter((x) => !ids.includes(x)) })).filter((g) => g.members.length > 1),
+      connectors: (a.connectors ?? []).filter((c) => !ids.includes(c.inst)),
     }));
   };
 
@@ -538,9 +800,19 @@ export function AssemblyEditor(p: Props) {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
       if (t.closest('input, select, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'Escape' && menu) { setMenu(null); return; }
+      if (placingRef.current) {
+        if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); finishPlacing(); }
+        return;
+      }
       if (draftRef.current) {
         if (e.key === 'Enter') { e.preventDefault(); acceptMate(); }
-        if (e.key === 'Escape') { e.preventDefault(); setDraft(null); setHoverConn(null); }
+        if (e.key === 'Escape') { e.preventDefault(); cancelMate(); }
+        return;
+      }
+      if (mcDraftRef.current) {
+        if (e.key === 'Enter') { e.preventDefault(); acceptMateConnector(); }
+        if (e.key === 'Escape') { e.preventDefault(); cancelMateConnector(); }
         return;
       }
       if (e.key === 'Escape' && inserting) setInserting(false);
@@ -552,21 +824,21 @@ export function AssemblyEditor(p: Props) {
   });
 
   // ---------- toolbar ----------
-  const busy = !!draft;
+  const off = busy || !!placing;
   const tools: ToolDef[][] = [
     [
       { id: 'insert', label: 'Insert', icon: 'insert', shortcut: 'I', active: inserting, disabled: busy, onClick: () => setInserting((v) => !v) },
       { id: 'import', label: 'Import STEP', icon: 'importStep', disabled: busy || !!importing, onClick: () => fileInput.current?.click() },
     ],
     [
-      { id: 'mateConnector', label: 'Mate connector', icon: 'mateConnector', soon: true },
-      { id: 'fastened', label: 'Fastened', icon: 'fastened', active: draft?.m.type === 'fastened', disabled: busy, onClick: () => newMate('fastened') },
-      { id: 'slider', label: 'Slider (linear)', icon: 'slider', active: draft?.m.type === 'slider', disabled: busy, onClick: () => newMate('slider') },
-      { id: 'planar', label: 'Planar', icon: 'planar', active: draft?.m.type === 'planar', disabled: busy, onClick: () => newMate('planar') },
+      { id: 'mateConnector', label: 'Mate connector', icon: 'mateConnector', active: !!mcDraft, disabled: off, onClick: () => newMateConnector(selected.length === 1 ? selected[0] : undefined) },
+      { id: 'fastened', label: 'Fastened', icon: 'fastened', active: draft?.m.type === 'fastened', disabled: off, onClick: () => newMate('fastened') },
+      { id: 'slider', label: 'Slider (linear)', icon: 'slider', active: draft?.m.type === 'slider', disabled: off, onClick: () => newMate('slider') },
+      { id: 'planar', label: 'Planar', icon: 'planar', active: draft?.m.type === 'planar', disabled: off, onClick: () => newMate('planar') },
     ],
     [
-      { id: 'fix', label: 'Fix', icon: 'fix', disabled: busy || !selected.length, onClick: () => toggleFix(selected) },
-      { id: 'group', label: 'Group', icon: 'group', disabled: busy || selected.length < 2, onClick: makeGroup },
+      { id: 'fix', label: 'Fix', icon: 'fix', disabled: off || !selected.length, onClick: () => toggleFix(selected) },
+      { id: 'group', label: 'Group', icon: 'group', disabled: off || selected.length < 2, onClick: () => makeGroup() },
     ],
   ];
 
@@ -577,8 +849,9 @@ export function AssemblyEditor(p: Props) {
   const match = (s: string) => !q || s.toLowerCase().includes(q);
   const instName = (id: string) => byId.get(id)?.name ?? 'Missing';
   const connName = (ref: { inst: string; conn: string }) => {
-    const c = ref.inst ? conn(ref.inst, ref.conn) : undefined;
-    return ref.inst ? `${instName(ref.inst)}: ${c?.name ?? 'missing connector'}` : null;
+    if (!ref.inst) return null;
+    const c = conn(ref.inst, ref.conn);
+    return `${instName(ref.inst)}: ${c?.name ?? 'missing connector'}`;
   };
 
   let dialog: React.ReactNode = null;
@@ -586,12 +859,14 @@ export function AssemblyEditor(p: Props) {
     const m = draft.m;
     const lim = DOF_LIMITS[m.type];
     const st = solved.status.get(m.id);
-    const pick = (k: 'a' | 'b', label: string) => (
+    const pick = (k: 'a' | 'b', label: string, color: string) => (
       <button className={'fd-pick' + (draft.active === k ? ' on' : '')} onClick={() => setDraft({ ...draft, active: k })}>
-        <span><i className="swatch" style={{ background: k === 'a' ? '#f0c75e' : '#7fa9ee' }} />{label}</span>
+        <span><i className="swatch" style={{ background: color }} />{label}</span>
         <span className="v">{connName(m[k]) ?? (draft.active === k ? 'Click a mate connector on a part' : 'Not selected')}</span>
       </button>
     );
+    const o = m.offset;
+    const setOff = (patch: Partial<NonNullable<Mate['offset']>>) => updMate({ offset: { x: 0, y: 0, z: 0, angle: 0, ...o, ...patch } });
     dialog = (
       <DialogFrame
         icon={m.type}
@@ -599,8 +874,8 @@ export function AssemblyEditor(p: Props) {
         onName={(name) => updMate({ name })}
         canOk={!!m.a.inst && !!m.b.inst}
         onOk={acceptMate}
-        onCancel={() => { setDraft(null); setHoverConn(null); }}
-        error={st === 'conflict' ? 'This mate fights another mate or a fixed part. It will be flagged as an error.' : undefined}
+        onCancel={cancelMate}
+        error={st === 'conflict' ? 'This mate fights another mate or a fixed part. It will be flagged as an error.' : st === 'invalid' && m.a.inst && m.b.inst ? 'A connector of this mate is missing.' : undefined}
       >
         <Segmented<MateType>
           value={m.type}
@@ -610,13 +885,19 @@ export function AssemblyEditor(p: Props) {
             updMate({ type, value: 0, u: 0, v: 0, ...(l ? { min: l.min, max: l.max } : {}), name: /^(Fastened|Slider|Planar|Revolute) \d+$/.test(m.name) ? nextName(MATE_LABEL[type], asm.mates.map((x) => x.name)) : m.name });
           }}
         />
-        {pick('a', 'First connector')}
-        {pick('b', 'Second connector (this part moves)')}
+        {pick('a', 'First mate connector (moves)', '#f0c75e')}
+        {pick('b', 'Second mate connector', '#7fa9ee')}
         <div className="fd-row">
-          <button className={'btn small' + (m.flip ? ' on' : '')} onClick={() => updMate({ flip: !m.flip })}>{icons.flip} Flip</button>
-          <button className="btn small" onClick={() => updMate({ rot90: ((m.rot90 || 0) + 1) % 4 })}>{icons.rotate} Rotate 90°{m.rot90 ? ` (${m.rot90 * 90}°)` : ''}</button>
+          <button className={'btn small' + (m.flip ? ' on' : '')} title="Flip primary axis: face the two Z axes the same way or opposite" onClick={() => updMate({ flip: !m.flip })}>{icons.flip} Flip primary</button>
+          <button className="btn small" title="Reorient secondary axis: turn 90° about the primary axis" onClick={() => updMate({ rot90: ((m.rot90 || 0) + 1) % 4 })}>{icons.rotate} Reorient{m.rot90 ? ` (${m.rot90 * 90}°)` : ''}</button>
         </div>
         {lim && <NumberField label={lim.label} unit={lim.unit} value={round(m.value)} onChange={(value) => updMate({ value: clampMate(m, value) })} />}
+        {lim && (
+          <div className="fd-row">
+            <NumberField label="Min" unit={lim.unit} value={m.min ?? lim.min} onChange={(min) => updMate({ min, value: Math.max(min, m.value) })} />
+            <NumberField label="Max" unit={lim.unit} value={m.max ?? lim.max} onChange={(max) => updMate({ max, value: Math.min(max, m.value) })} />
+          </div>
+        )}
         {m.type === 'planar' && (
           <>
             <NumberField label="In-plane X" unit="mm" value={round(m.u || 0)} onChange={(u) => updMate({ u })} />
@@ -624,13 +905,47 @@ export function AssemblyEditor(p: Props) {
             <NumberField label="Rotation" unit="deg" value={round(m.value)} onChange={(value) => updMate({ value })} />
           </>
         )}
+        <label className="fd-check">
+          <input type="checkbox" checked={!!o} onChange={(e) => updMate({ offset: e.target.checked ? { x: 0, y: 0, z: 0, angle: 0 } : undefined })} />
+          Offset
+        </label>
+        {o && (
+          <div className="fd-grid">
+            <NumberField label="X" unit="mm" value={o.x} onChange={(x) => setOff({ x })} />
+            <NumberField label="Y" unit="mm" value={o.y} onChange={(y) => setOff({ y })} />
+            <NumberField label="Z" unit="mm" value={o.z} onChange={(z) => setOff({ z })} />
+            <NumberField label="Angle" unit="deg" value={o.angle} onChange={(angle) => setOff({ angle })} />
+          </div>
+        )}
         <div className="fd-note">
           {!m.a.inst || !m.b.inst
-            ? 'Hover a part to see its mate connectors (face centres and hole centres), then click one. The part that is not fixed moves.'
+            ? 'Hover a face to see its points (centre, hole centres, corners, edge midpoints) and click one. The first part moves to the second, unless the first is tied to a fixed part.'
             : MATE_DOF[m.type]
               ? 'Drag the moving part after accepting to try the motion.'
-              : 'Use Flip or Rotate 90° if the part lands the wrong way round.'}
+              : 'Use Flip primary or Reorient if the part lands the wrong way round.'}
         </div>
+      </DialogFrame>
+    );
+  } else if (mcDraft) {
+    const mc = mcDraft.mc;
+    const setOffset = (k: 0 | 1 | 2, v: number) => updMc({ offset: mc.offset.map((x, i) => (i === k ? v : x)) as [number, number, number] });
+    dialog = (
+      <DialogFrame icon="mateConnector" name={mc.name} onName={(name) => updMc({ name })} canOk={!!mc.base} onOk={acceptMateConnector} onCancel={cancelMateConnector}>
+        <button className={'fd-pick' + (mcDraft.picking ? ' on' : '')} onClick={() => setMcDraft({ ...mcDraft, picking: true })}>
+          <span><i className="swatch" style={{ background: '#2b6fdb' }} />Origin</span>
+          <span className="v">{mc.base ? connName({ inst: mc.inst, conn: mc.base }) : mcDraft.picking ? 'Click a point on a part' : 'Not selected'}</span>
+        </button>
+        <div className="fd-row">
+          <button className={'btn small' + (mc.flip ? ' on' : '')} onClick={() => updMc({ flip: !mc.flip })}>{icons.flip} Flip primary</button>
+          <button className="btn small" onClick={() => updMc({ rot90: ((mc.rot90 || 0) + 1) % 4 })}>{icons.rotate} Reorient{mc.rot90 ? ` (${mc.rot90 * 90}°)` : ''}</button>
+        </div>
+        <div className="fd-grid">
+          <NumberField label="Move X" unit="mm" value={mc.offset[0]} onChange={(v) => setOffset(0, v)} />
+          <NumberField label="Move Y" unit="mm" value={mc.offset[1]} onChange={(v) => setOffset(1, v)} />
+          <NumberField label="Move Z" unit="mm" value={mc.offset[2]} onChange={(v) => setOffset(2, v)} />
+          <NumberField label="Rotate Z" unit="deg" value={mc.angle} onChange={(angle) => updMc({ angle })} />
+        </div>
+        <div className="fd-note">A named connector on {mc.inst ? instName(mc.inst) : 'a part'}. Mates can use it like any other point, and it moves with the part.</div>
       </DialogFrame>
     );
   } else if (inserting) {
@@ -651,7 +966,7 @@ export function AssemblyEditor(p: Props) {
                 <span className="fl-icon">{g.kind === 'studio' ? icons.partStudioTab : icons.importStep}</span>
                 <span className="ins-name">{g.label}</span>
                 {g.parts.length > 1 && (
-                  <button className="link-btn" onClick={() => commitAsm((a) => insertParts(g.parts.filter((x) => x.mesh), g.kind === 'import', a))}>
+                  <button className="link-btn" onClick={() => insertAndPlace(g.parts.filter((x) => x.mesh), g.kind === 'import')}>
                     Insert all
                   </button>
                 )}
@@ -663,8 +978,8 @@ export function AssemblyEditor(p: Props) {
                   key={sourceKey(part.source)}
                   className="ins-part"
                   disabled={!part.mesh}
-                  onClick={() => commitAsm((a) => insertParts([part], false, a))}
-                  title="Insert one instance"
+                  onClick={() => insertAndPlace([part], false)}
+                  title="Insert one instance, then click in the view to place it"
                 >
                   {icons.part}
                   <span>{part.name}</span>
@@ -673,26 +988,66 @@ export function AssemblyEditor(p: Props) {
               ))}
             </div>
           ))}
+          <div className="fd-note">The first part is fixed at the origin. Later parts follow the pointer: click in the view to drop them.</div>
         </div>
       </div>
     );
   }
 
+  const groupOf = (id: string) => asm.groups.find((g) => g.members.includes(id));
+  const menuEl = menu
+    ? createPortal(
+        <div className="ctx-menu" style={{ left: Math.min(menu.x, window.innerWidth - 200), top: Math.min(menu.y, window.innerHeight - 280) }} role="menu">
+          {menu.ids.length > 0 && (
+            <>
+              <button role="menuitem" onClick={() => { setMenu(null); toggleFix(menu.ids); }}>
+                {icons.pin} {menu.ids.some((id) => !byId.get(id)?.fixed) ? 'Fix' : 'Unfix'}
+              </button>
+              {menu.ids.length === 1 && (
+                <button role="menuitem" onClick={() => { setMenu(null); newMateConnector(menu.ids[0]); }}>{icons.mateConnector} Add mate connector</button>
+              )}
+              {menu.ids.length > 1 && <button role="menuitem" onClick={() => { setMenu(null); makeGroup(menu.ids); }}>{icons.group} Group</button>}
+              {menu.ids.some((id) => groupOf(id)) && <button role="menuitem" onClick={() => { setMenu(null); ungroup(menu.ids); }}>{icons.group} Ungroup</button>}
+              <div className="ctx-sep" />
+              <button role="menuitem" onClick={() => { setMenu(null); setHidden(menu.ids, true); }}>{icons.eyeOff} Hide</button>
+              <button role="menuitem" onClick={() => { setMenu(null); isolate(menu.ids); }}>{icons.eye} Isolate</button>
+            </>
+          )}
+          {asm.instances.some((i) => i.hidden) && <button role="menuitem" onClick={() => { setMenu(null); setHidden('all', false); }}>{icons.eye} Show all</button>}
+          {menu.ids.length > 0 && (
+            <>
+              <div className="ctx-sep" />
+              <button role="menuitem" className="danger" onClick={() => { setMenu(null); deleteInstances(menu.ids); }}>{icons.trash} Delete</button>
+            </>
+          )}
+        </div>,
+        document.body,
+      )
+    : null;
+
+  const connectorsShown = asmConnectors.filter((c) => match(c.name));
   const panel = p.panelEl
     ? createPortal(
         <>
           <div className="feature-panel">
             <Filter value={filter} onChange={setFilter} />
-            <div className="fl-scroll">
+            <div className="fl-scroll" onPointerLeave={() => setListHover([])}>
               <Section title="Instances" count={asm.instances.length}>
                 {asm.instances.length === 0 && <div className="fl-empty">Empty assembly. Use Insert (I) or drop a STEP file on the view.</div>}
                 {asm.instances.filter((i) => match(i.name)).map((inst) => (
                   <div
                     key={inst.id}
-                    className={'fl-row' + (selected.includes(inst.id) ? ' selected' : '') + (meshOf(inst) ? '' : ' hidden-item')}
+                    className={'fl-row' + (selected.includes(inst.id) ? ' selected' : '') + (meshOf(inst) && !inst.hidden ? '' : ' hidden-item')}
                     onClick={(e) => setSelected((s) => (e.shiftKey || e.ctrlKey || e.metaKey ? (s.includes(inst.id) ? s.filter((x) => x !== inst.id) : [...s, inst.id]) : [inst.id]))}
                     onDoubleClick={() => setRenaming(inst.id)}
-                    title={meshOf(inst) ? 'Double-click to rename' : 'Its part is missing or still building'}
+                    onPointerEnter={() => setListHover([inst.id])}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      const ids = selected.includes(inst.id) ? selected : [inst.id];
+                      if (!selected.includes(inst.id)) setSelected(ids);
+                      if (!busy) setMenu({ x: e.clientX, y: e.clientY, ids });
+                    }}
+                    title={meshOf(inst) ? 'Double-click to rename, right-click for more' : 'Its part is missing or still building'}
                   >
                     <span className="fl-icon">{inst.fixed ? icons.pin : icons.instance}</span>
                     {renaming === inst.id ? (
@@ -713,23 +1068,26 @@ export function AssemblyEditor(p: Props) {
                     ) : (
                       <span className="fl-name">{inst.name}</span>
                     )}
+                    {groupOf(inst.id) && <span className="fl-tag" title={groupOf(inst.id)!.name}>grp</span>}
                     <span className="fl-sub">{dofLabel(solved, inst)}</span>
-                    <span className="fl-actions">
-                      <button title={inst.fixed ? 'Unfix' : 'Fix'} onClick={(e) => { e.stopPropagation(); toggleFix([inst.id]); }}>{icons.pin}</button>
-                      <button title="Delete" onClick={(e) => { e.stopPropagation(); deleteInstances([inst.id]); }}>{icons.trash}</button>
+                    <span className={'fl-actions' + (inst.hidden ? ' always' : '')}>
+                      <button title={inst.hidden ? 'Show' : 'Hide'} onClick={(e) => { e.stopPropagation(); setHidden([inst.id], !inst.hidden); }}>{inst.hidden ? icons.eyeOff : icons.eye}</button>
+                      {!inst.hidden && <button title={inst.fixed ? 'Unfix' : 'Fix'} onClick={(e) => { e.stopPropagation(); toggleFix([inst.id]); }}>{icons.pin}</button>}
+                      {!inst.hidden && <button title="Delete" onClick={(e) => { e.stopPropagation(); deleteInstances([inst.id]); }}>{icons.trash}</button>}
                     </span>
                   </div>
                 ))}
               </Section>
               <Section title="Mates" count={asm.mates.length}>
                 {asm.mates.length === 0 && <div className="fl-empty">No mates yet. Pick Fastened, Slider or Planar in the toolbar.</div>}
-                {asm.mates.filter((m) => match(m.name)).map((m) => {
+                {asm.mates.filter((m) => match(m.name) || match(MATE_LABEL[m.type])).map((m) => {
                   const st = solved.status.get(m.id);
                   const bad = st === 'conflict' || st === 'invalid';
                   const lim = DOF_LIMITS[m.type];
                   return (
                     <div key={m.id} className={'fl-row mate' + (draft?.m.id === m.id ? ' selected' : '') + (m.suppressed ? ' suppressed' : '') + (bad ? ' error' : '')}
                       onDoubleClick={() => editMate(m.id)}
+                      onPointerEnter={() => setListHover([m.a.inst, m.b.inst])}
                       title={st === 'conflict' ? 'Over-constrained: this mate closes a loop that does not fit' : st === 'invalid' ? 'A referenced part or connector is missing' : `${instName(m.a.inst)} ↔ ${instName(m.b.inst)}`}>
                       <span className="fl-icon">{icons[m.type]}</span>
                       <span className="fl-name">{m.name}</span>
@@ -759,10 +1117,28 @@ export function AssemblyEditor(p: Props) {
                   );
                 })}
               </Section>
+              {asmConnectors.length > 0 && (
+                <Section title="Mate connectors" count={asmConnectors.length}>
+                  {connectorsShown.map((c) => (
+                    <div key={c.id} className={'fl-row' + (mcDraft?.mc.id === c.id ? ' selected' : '') + (c.suppressed ? ' suppressed' : '') + (conn(c.inst, 'mc:' + c.id) || c.suppressed ? '' : ' error')}
+                      onDoubleClick={() => editMateConnector(c.id)}
+                      onPointerEnter={() => setListHover([c.inst])}
+                      title={`On ${instName(c.inst)}`}>
+                      <span className="fl-icon">{icons.mateConnector}</span>
+                      <span className="fl-name">{c.name}</span>
+                      <span className="fl-sub">{instName(c.inst)}</span>
+                      <span className="fl-actions">
+                        <button title="Edit" onClick={() => editMateConnector(c.id)}>{icons.edit}</button>
+                        <button title="Delete" onClick={() => deleteMateConnector(c.id)}>{icons.trash}</button>
+                      </span>
+                    </div>
+                  ))}
+                </Section>
+              )}
               {asm.groups.length > 0 && (
                 <Section title="Groups" count={asm.groups.length}>
                   {asm.groups.map((g) => (
-                    <div key={g.id} className={'fl-row' + (g.suppressed ? ' suppressed' : '')} title={g.members.map(instName).join(', ')}>
+                    <div key={g.id} className={'fl-row' + (g.suppressed ? ' suppressed' : '')} title={g.members.map(instName).join(', ')} onPointerEnter={() => setListHover(g.members)}>
                       <span className="fl-icon">{icons.group}</span>
                       <span className="fl-name">{g.name}</span>
                       <span className="fl-sub">{g.members.length} parts</span>
@@ -797,6 +1173,7 @@ export function AssemblyEditor(p: Props) {
     <>
       <Toolbar groups={tools} target={p.toolbarEl} />
       {panel}
+      {menuEl}
     </>
   );
 }
@@ -809,19 +1186,19 @@ function clampMate(m: Mate, v: number) {
 }
 
 /** Mate connector triad: Z in the given colour, X and Y in grey. Scaled per frame to a constant screen size. */
-function makeTriad(color: number) {
+function makeTriad(color: number, opacity = 1) {
   const g = new THREE.Group();
   g.matrixAutoUpdate = false;
   const line = (to: [number, number, number], c: number) => {
     const l = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(...to)]),
-      new THREE.LineBasicMaterial({ color: c, depthTest: false, transparent: true }),
+      new THREE.LineBasicMaterial({ color: c, depthTest: false, transparent: true, opacity }),
     );
     l.renderOrder = 13;
     return l;
   };
   g.add(line([1, 0, 0], 0x7a8594), line([0, 0.7, 0], 0xa6afbb), line([0, 0, 1.3], color));
-  const dot = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 8), new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true }));
+  const dot = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 8), new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity }));
   dot.renderOrder = 13;
   g.add(dot);
   return g;

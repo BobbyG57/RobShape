@@ -2,15 +2,16 @@
 // Mates and groups form a graph between instances. Starting from fixed instances, each link places
 // the instance on its far side:   W(B) = W(A) · L
 //   mate:  L = F(a) · R(mate) · F(b)⁻¹, where F() is a mate connector frame and
-//          R = rotZ(rot90·90°) · motion · [flip ? I : rotX(180°)]
+//          R = rotZ(rot90·90°) · offset · motion · [flip ? I : rotX(180°)]
+//          offset (Onshape's mate offset): trans(x, y, z) · rotZ(angle°), in the first connector's frame
 //          motion: fastened I | revolute rotZ(value°) | slider transZ(value) | planar trans(u, v, 0)·rotZ(value°)
 //   group: L = the member's placement relative to the group's first member, stored when grouped.
-// GUESS: default is "primary axes opposed" (face against face); Flip makes them aligned.
+// Default is "primary axes opposed" (face against face, like Onshape's implicit face connectors); Flip aligns them.
 // Closed loops are not solved yet: a link that closes a loop is only checked, and marked
 // "conflict" when the loop does not already close.
 import * as THREE from 'three';
 import type { Connector } from '../kernel/types';
-import type { Group, Instance, Mate } from '../model/document';
+import type { Group, Instance, Mate, MateConnector } from '../model/document';
 
 const M4 = THREE.Matrix4;
 const ROT_X_180 = new M4().makeRotationX(Math.PI);
@@ -32,8 +33,16 @@ function motion(m: Mate) {
   return new M4();
 }
 
-export function mateRel(m: Mate) {
+/** rotZ(rot90) · offset: the part of the mate frame that sits before the motion. */
+function preMotion(m: Mate) {
   const R = new M4().makeRotationZ(((m.rot90 || 0) * Math.PI) / 2);
+  const o = m.offset;
+  if (o) R.multiply(new M4().makeTranslation(o.x || 0, o.y || 0, o.z || 0)).multiply(new M4().makeRotationZ(((o.angle || 0) * Math.PI) / 180));
+  return R;
+}
+
+export function mateRel(m: Mate) {
+  const R = preMotion(m);
   R.multiply(motion(m));
   if (!m.flip) R.multiply(ROT_X_180);
   return R;
@@ -68,7 +77,25 @@ function close(A: THREE.Matrix4, B: THREE.Matrix4) {
   return true;
 }
 
-export function solve(instances: Instance[], mates: Mate[], groups: Group[], conn: ConnLookup): Solved {
+/**
+ * Explicit mate connector -> connector frame in part coordinates:
+ * F(base) · trans(offset) · rotZ(angle + rot90·90°) · [flip ? rotX(180°) : I]
+ */
+export function explicitConnector(mc: MateConnector, base: Connector): Connector {
+  const F = connFrame(base)
+    .multiply(new M4().makeTranslation(...mc.offset))
+    .multiply(new M4().makeRotationZ((((mc.angle || 0) + (mc.rot90 || 0) * 90) * Math.PI) / 180));
+  if (mc.flip) F.multiply(ROT_X_180);
+  const e = F.elements;
+  return { id: 'mc:' + mc.id, name: mc.name, origin: [e[12], e[13], e[14]], z: [e[8], e[9], e[10]], x: [e[0], e[1], e[2]], face: base.face };
+}
+
+/**
+ * opts.prefer: free (unfixed) instances to use as anchors first. While a mate is being created the
+ * second connector's part is preferred, so the first-picked part moves to the second (Onshape's rule)
+ * unless the first part is the one tied to something fixed.
+ */
+export function solve(instances: Instance[], mates: Mate[], groups: Group[], conn: ConnLookup, opts: { prefer?: string[] } = {}): Solved {
   const byId = new Map(instances.map((i) => [i.id, i]));
   const world = new Map<string, THREE.Matrix4>();
   const info: Solved['info'] = new Map();
@@ -105,7 +132,8 @@ export function solve(instances: Instance[], mates: Mate[], groups: Group[], con
   };
   const fixed = instances.filter((i) => i.fixed);
   fixed.forEach(seed);
-  const order = [...fixed, ...instances.filter((i) => !i.fixed)];
+  const prefer = (opts.prefer ?? []).map((id) => byId.get(id)).filter((i): i is Instance => !!i && !i.fixed);
+  const order = [...fixed, ...prefer, ...instances.filter((i) => !i.fixed)];
   const expanded = new Set<string>();
 
   for (const root of order) {
@@ -136,14 +164,14 @@ export function solve(instances: Instance[], mates: Mate[], groups: Group[], con
 /**
  * For dragging: the frame whose XY plane / Z axis carries the mate's motion, on the parent side,
  * and the sign that maps the child's motion to the mate values.
- *   child = b:  W(b) = W(a)·Fa·Rz(rot)·T(u,v)·Rz(val)·X·Fb⁻¹   -> frame W(a)·Fa·Rz(rot), sign +1
- *   child = a:  W(a) = W(b)·Fb·X⁻¹·Rz(-val)·T(-u,-v)·Rz(-rot)·Fa⁻¹ -> frame W(b)·Fb·X⁻¹·Rz(-val), sign -1
+ *   child = b:  W(b) = W(a)·Fa·P·T(u,v)·Rz(val)·X·Fb⁻¹   -> frame W(a)·Fa·P, sign +1   (P = rot90 · offset)
+ *   child = a:  W(a) = W(b)·Fb·X⁻¹·Rz(-val)·T(-u,-v)·P⁻¹·Fa⁻¹ -> frame W(b)·Fb·X⁻¹·Rz(-val), sign -1
  * For revolute and slider (motion along/about Z only) both frames share the same Z axis.
  */
 export function dofFrame(m: Mate, childId: string, world: Map<string, THREE.Matrix4>, conn: ConnLookup) {
   if (m.b.inst === childId) {
     const F = world.get(m.a.inst)!.clone().multiply(connFrame(conn(m.a.inst, m.a.conn)!));
-    F.multiply(new M4().makeRotationZ(((m.rot90 || 0) * Math.PI) / 2));
+    F.multiply(preMotion(m));
     return { F, sign: 1 };
   }
   const F = world.get(m.b.inst)!.clone().multiply(connFrame(conn(m.b.inst, m.b.conn)!));

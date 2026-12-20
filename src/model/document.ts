@@ -216,10 +216,30 @@ export interface Instance {
   fixed: boolean;
   /** Column-major 4x4 transform, same as THREE.Matrix4.elements. */
   T: number[];
+  /** Hidden in the view (still solved and mated). */
+  hidden?: boolean;
 }
 
 export type MateType = 'fastened' | 'revolute' | 'slider' | 'planar';
+/** inst + connector id: an implicit connector of the part, or `mc:<id>` for an explicit Mate connector. */
 export interface MateRef { inst: string; conn: string }
+
+/**
+ * An explicit mate connector (Onshape's Mate connector feature), owned by one instance:
+ * an implicit connector of its part, moved by `offset` (mm, in the base frame) and turned by `angle`
+ * (deg, about its own Z), with optional Flip / 90° reorient. Mates refer to it as `mc:<id>`.
+ */
+export interface MateConnector {
+  id: string;
+  name: string;
+  inst: string;
+  base: string;
+  offset: [number, number, number];
+  angle: number;
+  flip: boolean;
+  rot90: number;
+  suppressed?: boolean;
+}
 export interface Mate {
   id: string;
   name: string;
@@ -235,6 +255,8 @@ export interface Mate {
   /** planar: in-plane offsets (mm) */
   u?: number;
   v?: number;
+  /** Onshape-style mate offset, applied in the first connector's frame: x, y, z (mm) and angle (deg) */
+  offset?: { x: number; y: number; z: number; angle: number };
   suppressed?: boolean;
 }
 
@@ -255,6 +277,8 @@ export interface Assembly {
   instances: Instance[];
   mates: Mate[];
   groups: Group[];
+  /** explicit Mate connectors */
+  connectors: MateConnector[];
 }
 
 export type Tab = PartStudio | Assembly;
@@ -290,7 +314,7 @@ export function emptyPartStudio(name: string): PartStudio {
 }
 
 export function emptyAssembly(name: string): Assembly {
-  return { kind: 'assembly', id: uid('asm'), name, instances: [], mates: [], groups: [] };
+  return { kind: 'assembly', id: uid('asm'), name, instances: [], mates: [], groups: [], connectors: [] };
 }
 
 /** Starter document: a sample bracket Part Studio and an empty assembly. */
@@ -321,7 +345,7 @@ export function normalizeDocument(raw: unknown): RsDocument {
   const d = raw as Partial<RsDocument> | null;
   if (!d || !Array.isArray(d.tabs) || !d.tabs.length) throw new Error('Not a RobShape document');
   const tabs = d.tabs.map((t): Tab => {
-    if (t.kind === 'assembly') return { ...emptyAssembly(t.name), ...t, groups: t.groups ?? [] };
+    if (t.kind === 'assembly') return { ...emptyAssembly(t.name), ...t, groups: t.groups ?? [], connectors: t.connectors ?? [] };
     return { ...emptyPartStudio(t.name), ...t, rollback: (t as PartStudio).rollback ?? null };
   });
   return { version: 1, name: d.name || 'Untitled document', tabs, imports: d.imports ?? [] };

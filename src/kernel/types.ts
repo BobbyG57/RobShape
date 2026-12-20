@@ -11,6 +11,8 @@ export interface Connector {
   face?: number;
   /** Edge index the connector sits on (circular edges). */
   edge?: number;
+  /** Kept only so mates saved by older versions still resolve; not offered when picking. */
+  legacy?: boolean;
 }
 
 /** One meshed part, as the kernel returns it. */

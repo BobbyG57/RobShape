@@ -1,0 +1,152 @@
+import { useState, type ReactNode } from 'react';
+import { icons } from '../components/icons';
+import type { FeatureStatus } from '../kernel/types';
+import { endIndex, type PartStudio } from '../model/document';
+import type { PlaneName } from '../viewer/Viewer';
+import { Filter, Section } from '../ui/ListParts';
+
+interface Props {
+  ps: PartStudio;
+  status: Record<string, FeatureStatus>;
+  editingId: string | null;
+  parts: { id: string; name: string }[];
+  selectedParts: string[];
+  planeVisible: Record<PlaneName, boolean>;
+  onTogglePlane: (p: PlaneName) => void;
+  onHoverPlane: (p: PlaneName | null) => void;
+  onSelectPart: (id: string, additive: boolean) => void;
+  onEdit: (featureId: string) => void;
+  onToggleSuppress: (featureId: string) => void;
+  onToggleShow: (featureId: string) => void;
+  onDelete: (featureId: string) => void;
+  /** Move the rollback bar to just before feature index i (features.length = end). */
+  onRollback: (index: number) => void;
+}
+
+const PLANES: PlaneName[] = ['Top', 'Front', 'Right'];
+
+export function FeatureList(p: Props) {
+  const [filter, setFilter] = useState('');
+  const [dragOver, setDragOver] = useState<number | null>(null);
+  const q = filter.trim().toLowerCase();
+  const match = (s: string) => !q || s.toLowerCase().includes(q);
+  const end = endIndex(p.ps);
+
+  const rollbackBar = (
+    <div
+      key="rollback"
+      className="rollback-bar"
+      draggable
+      title="Drag onto a feature to roll the history back to it"
+      onDragStart={(e) => e.dataTransfer.setData('text/plain', 'rollback')}
+      onDragEnd={() => setDragOver(null)}
+    >
+      <span>Rollback bar</span>
+    </div>
+  );
+
+  const rows: ReactNode[] = [];
+  p.ps.features.forEach((f, i) => {
+    if (i === end) rows.push(rollbackBar);
+    if (!match(f.name)) return;
+    const st = p.status[f.id];
+    const err = st && !st.ok ? st.error : '';
+    const used = f.type === 'sketch' && p.ps.features.some((o) => (o.type === 'extrude' || o.type === 'revolve') && o.sketch === f.id);
+    rows.push(
+      <div
+        key={f.id}
+        className={
+          'fl-row feature' +
+          (p.editingId === f.id ? ' selected' : '') +
+          (f.suppressed ? ' suppressed' : '') +
+          (i >= end ? ' rolled-back' : '') +
+          (err ? ' error' : '') +
+          (dragOver === i ? ' drop-target' : '')
+        }
+        onDoubleClick={() => p.onEdit(f.id)}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOver(i);
+        }}
+        onDragLeave={() => setDragOver(null)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(null);
+          p.onRollback(i + 1);
+        }}
+        title={err || `${f.name}: double-click to edit`}
+      >
+        <span className="fl-icon">{icons[f.type]}</span>
+        <span className="fl-name">{f.name}</span>
+        {err && <span className="fl-err" aria-label="Error">!</span>}
+        <span className="fl-actions">
+          <button title="Edit" onClick={(e) => { e.stopPropagation(); p.onEdit(f.id); }}>{icons.edit}</button>
+          {used && (
+            <button title={f.type === 'sketch' && f.show ? 'Hide sketch' : 'Show sketch'} onClick={(e) => { e.stopPropagation(); p.onToggleShow(f.id); }}>
+              {f.type === 'sketch' && f.show ? icons.eye : icons.eyeOff}
+            </button>
+          )}
+          <button title={f.suppressed ? 'Unsuppress' : 'Suppress'} onClick={(e) => { e.stopPropagation(); p.onToggleSuppress(f.id); }}>
+            {f.suppressed ? icons.eyeOff : icons.eye}
+          </button>
+          <button title="Delete" onClick={(e) => { e.stopPropagation(); p.onDelete(f.id); }}>{icons.trash}</button>
+        </span>
+      </div>,
+    );
+  });
+  if (end >= p.ps.features.length) rows.push(rollbackBar);
+
+  return (
+    <div className="feature-panel">
+      <Filter value={filter} onChange={setFilter} />
+      <div className="fl-scroll">
+        <Section title="Features" count={p.ps.features.length}>
+          <Section title="Default geometry" defaultOpen={false}>
+            <div className="fl-row">
+              <span className="fl-icon">{icons.origin}</span>
+              <span className="fl-name">Origin</span>
+            </div>
+            {PLANES.map((pl) => (
+              <div
+                key={pl}
+                className={'fl-row' + (p.planeVisible[pl] ? '' : ' hidden-item')}
+                onMouseEnter={() => p.onHoverPlane(pl)}
+                onMouseLeave={() => p.onHoverPlane(null)}
+              >
+                <span className="fl-icon">{icons.plane}</span>
+                <span className="fl-name">{pl}</span>
+                <span className="fl-actions always">
+                  <button title={p.planeVisible[pl] ? 'Hide' : 'Show'} onClick={() => p.onTogglePlane(pl)}>
+                    {p.planeVisible[pl] ? icons.eye : icons.eyeOff}
+                  </button>
+                </span>
+              </div>
+            ))}
+          </Section>
+          {rows}
+          {p.ps.features.length === 0 && <div className="fl-empty">No features yet. Start with Sketch, or double-click a plane.</div>}
+          {end < p.ps.features.length && (
+            <button className="link-btn" onClick={() => p.onRollback(p.ps.features.length)}>
+              Roll to end
+            </button>
+          )}
+        </Section>
+      </div>
+      <div className="fl-parts">
+        <Section title="Parts" count={p.parts.length}>
+          {p.parts.length === 0 && <div className="fl-empty">No parts</div>}
+          {p.parts.map((part) => (
+            <div
+              key={part.id}
+              className={'fl-row' + (p.selectedParts.includes(part.id) ? ' selected' : '')}
+              onClick={(e) => p.onSelectPart(part.id, e.shiftKey || e.ctrlKey || e.metaKey)}
+            >
+              <span className="fl-icon">{icons.part}</span>
+              <span className="fl-name">{part.name}</span>
+            </div>
+          ))}
+        </Section>
+      </div>
+    </div>
+  );
+}

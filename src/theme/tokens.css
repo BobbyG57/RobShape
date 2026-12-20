@@ -1,0 +1,52 @@
+/* RobShape design tokens. Blue core palette, clean Onshape-like neutrals.
+   Shared by the shell, part modeling and assembly code. Use the variables, not raw hex. */
+:root {
+  /* Brand blue */
+  --rs-blue-50:  #eef4fd;
+  --rs-blue-100: #d9e6fb;
+  --rs-blue-200: #b3cdf6;
+  --rs-blue-300: #7fa9ee;
+  --rs-blue-400: #4f86e4;
+  --rs-blue-500: #2b6fdb;   /* primary */
+  --rs-blue-600: #1f5bc4;   /* primary hover */
+  --rs-blue-700: #174aa3;   /* pressed / active */
+  --rs-blue-900: #0b2a5e;   /* deep accent */
+
+  /* Neutrals */
+  --rs-gray-0:   #ffffff;
+  --rs-gray-50:  #f7f8fa;
+  --rs-gray-100: #eff1f4;
+  --rs-gray-200: #e1e5ea;
+  --rs-gray-300: #cbd2da;
+  --rs-gray-400: #a6afbb;
+  --rs-gray-500: #7a8594;
+  --rs-gray-700: #3d4654;
+  --rs-gray-900: #1f2733;
+
+  /* Semantic */
+  --rs-primary: var(--rs-blue-500);
+  --rs-primary-hover: var(--rs-blue-600);
+  --rs-primary-active: var(--rs-blue-700);
+  --rs-primary-soft: var(--rs-blue-50);
+  --rs-text: var(--rs-gray-900);
+  --rs-text-muted: var(--rs-gray-500);
+  --rs-border: var(--rs-gray-200);
+  --rs-surface: var(--rs-gray-0);
+  --rs-surface-alt: var(--rs-gray-50);
+  --rs-ok: #2b6fdb;        /* dialog confirm (blue instead of Onshape green) */
+  --rs-danger: #d64545;
+  --rs-warning: #e0a100;
+
+  /* 3D viewport (use these hex values in three.js too) */
+  --rs-viewport-top: #ffffff;
+  --rs-viewport-bottom: #dfe6ef;
+  --rs-part-color: #b4c3d6;       /* default part face */
+  --rs-edge-color: #1f2733;
+  --rs-hover-color: #9dbdf3;      /* preselection */
+  --rs-select-color: #4f86e4;     /* selection */
+  --rs-plane-color: #2b6fdb;      /* datum planes, at ~10% opacity */
+
+  --rs-font: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --rs-radius: 4px;
+  --rs-shadow: 0 2px 8px rgba(15, 30, 60, 0.14);
+}

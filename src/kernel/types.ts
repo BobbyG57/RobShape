@@ -1,0 +1,44 @@
+/** A mate connector candidate: a local frame in part coordinates (mm, Z up). */
+export interface Connector {
+  id: string;
+  name: string;
+  origin: [number, number, number];
+  z: [number, number, number];
+  x: [number, number, number];
+  /** Face index the connector sits on (planar faces). */
+  face?: number;
+  /** Edge index the connector sits on (circular edges). */
+  edge?: number;
+}
+
+/** One meshed part, as the kernel returns it. */
+export interface MeshPart {
+  id: string;
+  name: string;
+  vertices: Float32Array;
+  normals: Float32Array;
+  triangles: Uint32Array;
+  /** Triangle ranges per B-rep face: start/count are indices into `triangles`. */
+  faceGroups: { start: number; count: number; faceId: number }[];
+  /** Line-segment positions per B-rep edge. */
+  edges: Float32Array[];
+  connectors: Connector[];
+}
+
+export interface FeatureStatus {
+  ok: boolean;
+  suppressed?: boolean;
+  error?: string;
+}
+
+export interface RebuildResult {
+  status: Record<string, FeatureStatus>;
+  bodies: MeshPart[];
+  error?: string;
+  ms: number;
+}
+
+export type KernelState =
+  | { phase: 'loading'; got: number; total: number; compiling?: boolean }
+  | { phase: 'ready'; ms: number }
+  | { phase: 'failed'; error: string };

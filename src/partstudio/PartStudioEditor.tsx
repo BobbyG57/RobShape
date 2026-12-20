@@ -35,6 +35,7 @@ export const FEATURE_LABEL: Record<FeatureType, string> = {
   fillet: 'Fillet',
   chamfer: 'Chamfer',
   shell: 'Shell',
+  moveFace: 'Move face',
   boolean: 'Boolean',
   plane: 'Plane',
   sweep: 'Sweep',
@@ -44,7 +45,8 @@ export const FEATURE_LABEL: Record<FeatureType, string> = {
 };
 
 /** Features whose references are picked on the model as it was before them. */
-const PICKS_GEOMETRY = new Set<FeatureType>(['fillet', 'chamfer', 'shell', 'boolean', 'draft', 'split']);
+const PICKS_GEOMETRY = new Set<FeatureType>(['fillet', 'chamfer', 'shell', 'moveFace', 'boolean', 'draft', 'split']);
+const MOVABLE = ['PLANE', 'CYLINDRE'];
 const DRAFT_FIXED_COLOR = 0xe0a100;
 const PLANE_OF_NAME: Record<PlaneName, PlaneId> = { Top: 'XY', Front: 'XZ', Right: 'YZ' };
 
@@ -79,10 +81,28 @@ interface Props {
 export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync, onHint, onToast }: Props) {
   const stepInput = useRef<HTMLInputElement>(null);
   const [importing, setImporting] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [result, setResult] = useState<RebuildResult | null>(null);
   const [building, setBuilding] = useState(true);
   const [selParts, setSelParts] = useState<string[]>([]);
+  const exportStep = useCallback(async () => {
+    const names = (result?.bodies ?? []).filter((b) => selParts.includes(b.id)).map((b) => b.name);
+    setExporting(true);
+    try {
+      const bytes = await kernel.exportStep(ps.features, endIndex(ps), selParts);
+      const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'model/step' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(names.length === 1 ? names[0] : ps.name).replace(/[^\w\- ]+/g, '_') || 'parts'}.step`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (err) {
+      onToast?.('STEP export failed: ' + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setExporting(false);
+    }
+  }, [ps, selParts, result, onToast]);
   const [selPlane, setSelPlane] = useState<PlaneSel | null>(null);
   const [hoverPick, setHoverPick] = useState<PlaneSel | null>(null);
   const [fade, setFade] = useState(false);
@@ -270,7 +290,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
   // the draft's fixed face in amber
   const d0 = editing?.draft;
   const pickedFaces: FaceRef[] | null =
-    d0?.type === 'shell' || d0?.type === 'draft'
+    d0?.type === 'shell' || d0?.type === 'draft' || d0?.type === 'moveFace'
       ? d0.faces
       : d0?.type === 'helix' && d0.ref.face
         ? [d0.ref.face]
@@ -426,6 +446,9 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
           break;
         case 'shell':
           draft = { ...base, type, thickness: 2, faces: [] };
+          break;
+        case 'moveFace':
+          draft = { ...base, type, mode: 'offset', distance: 1, dir: 'normal', faces: [] };
           break;
         case 'boolean':
           draft = { ...base, type, op: 'union', targets: selParts.slice(0, 1), tools: selParts.slice(1) };
@@ -663,6 +686,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
           paintHover(l);
           viewer.setCursor(l ? 'pointer' : '');
         } else if (draftType === 'shell') viewer.setCursor(pickFace(e) ? 'pointer' : '');
+        else if (draftType === 'moveFace') viewer.setCursor(pickFace(e, MOVABLE) ? 'pointer' : '');
         else if (draftType === 'boolean') viewer.setCursor(viewer.hitBody(e) ? 'pointer' : '');
         else if (draftType === 'draft') {
           const neutral = pickFieldRef.current.draftField === 'neutral';
@@ -710,11 +734,11 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
           });
           return true;
         }
-        if (draftType === 'shell') {
-          const ref = pickFace(e);
+        if (draftType === 'shell' || draftType === 'moveFace') {
+          const ref = pickFace(e, draftType === 'moveFace' ? MOVABLE : undefined);
           if (!ref) return true;
           setDraft((d) => {
-            const f = d as Extract<Feature, { type: 'shell' }>;
+            const f = d as Extract<Feature, { type: 'shell' | 'moveFace' }>;
             const has = f.faces.some((r) => r.b === ref.b && r.f === ref.f);
             return { ...f, faces: has ? f.faces.filter((r) => !(r.b === ref.b && r.f === ref.f)) : [...f.faces, ref] };
           });
@@ -870,6 +894,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       { id: 'draft', label: 'Draft', icon: 'draft', onClick: () => start('draft') },
       { id: 'shell', label: 'Shell', icon: 'shell', onClick: () => start('shell') },
     ],
+    [{ id: 'moveFace', label: 'Move face', icon: 'moveFace', onClick: () => start('moveFace') }],
     [
       { id: 'boolean', label: 'Boolean', icon: 'boolean', onClick: () => start('boolean') },
       { id: 'split', label: 'Split', icon: 'split', onClick: () => start('split') },
@@ -1025,6 +1050,26 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
           </>
         );
         break;
+      case 'moveFace': {
+        canOk = draft.faces.length > 0;
+        const dirs: ['normal' | 'x' | 'y' | 'z', string][] = [['normal', 'Normal'], ['x', 'X'], ['y', 'Y'], ['z', 'Z']];
+        body = (
+          <>
+            <Segmented value={draft.mode} options={[['offset', 'Offset'], ['translate', 'Translate']]} onChange={(mode) => upd({ mode })} />
+            <div className="fd-selection">{draft.faces.length ? `${draft.faces.length} face${draft.faces.length > 1 ? 's' : ''}` : 'Click flat faces, or round holes and bosses'}</div>
+            <NumberField label="Distance" unit="mm" value={draft.distance} onChange={(v) => upd({ distance: v })} />
+            {draft.mode === 'translate' ? (
+              <>
+                <Segmented value={draft.dir ?? 'normal'} options={dirs} onChange={(dir) => upd({ dir })} />
+                <label className="fd-check"><input type="checkbox" checked={!!draft.flip} onChange={(e) => upd({ flip: e.target.checked })} /> Opposite direction</label>
+              </>
+            ) : (
+              <div className="fd-note">Positive moves a face out of the material: a flat face grows the part, a hole gets smaller (by the distance on its radius), a boss gets bigger.</div>
+            )}
+          </>
+        );
+        break;
+      }
       case 'boolean': {
         const field = draft.op === 'union' ? 'targets' : boolField;
         canOk = draft.op === 'union' ? draft.targets.length + draft.tools.length >= 2 : draft.targets.length > 0 && draft.tools.length > 0;
@@ -1230,6 +1275,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
             onSelectPart={(id, additive) =>
               setSelParts((s) => (additive ? (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]) : s.length === 1 && s[0] === id ? [] : [id]))
             }
+            onExportStep={exporting ? null : exportStep}
             onEdit={edit}
             onToggleSuppress={(fid) =>
               commit((p) => ({ ...p, features: p.features.map((f) => (f.id === fid ? { ...f, suppressed: !f.suppressed } : f)) }))

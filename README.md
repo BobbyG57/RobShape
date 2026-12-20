@@ -54,7 +54,8 @@ Part features in short:
 npm install
 npm run dev           # local dev server
 npm run build         # type check + production build to dist/
-npm run test:kernel   # kernel smoke test in Node (rebuild, shell, boolean, sweep, helix, draft, split, STEP round trip)
+npm run test:kernel   # kernel smoke test in Node (rebuild, shell, boolean, sweep, helix, draft, split, move face, STEP round trip)
+node scripts/phase0.mjs part.step out/   # real-part bench: import, fillet, boolean, shell, hole, move face, STEP export (check out/*.step in FreeCAD)
 ```
 
 ## Layout
@@ -80,6 +81,11 @@ npm run test:kernel   # kernel smoke test in Node (rebuild, shell, boolean, swee
 - **New part feature**: add its type to `Feature` in `src/model/document.ts`, replay it in `rebuild()` in
   `kernel.js`, and add a toolbar entry plus dialog case in `PartStudioEditor.tsx`.
 - **New mate**: add the type to `MateType`, its motion to `motion()` and `MATE_DOF` in `solver.ts`, and a toolbar entry in `AssemblyEditor.tsx`.
+
+Every feature's result is checked with OpenCascade's validity checker (`checkValid()` in `kernel.js`); a feature that
+would leave broken geometry fails instead. Move face (`moveFaces()`) edits parts with no history: flat faces move by
+adding or cutting the prism they sweep, round holes and bosses are refilled and recut (OpenCascade.js here has no
+per-face offset). STEP export of a Part Studio's parts is `exportStepBytes()`, reached from the Parts list.
 
 Conventions: Z up, millimetres, Top = XY, Front = XZ, Right = YZ. Instance and group transforms are column-major 4×4 arrays (three.js order).
 Mates default to the two connectors' Z axes opposed (face against face); Flip aligns them. Closed mate loops are checked and flagged, not solved.

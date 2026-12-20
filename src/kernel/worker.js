@@ -2,7 +2,7 @@
 // and imports STEP files on request. One worker serves every tab.
 import opencascade from 'replicad-opencascadejs';
 import wasmUrl from 'replicad-opencascadejs/wasm?url';
-import { init, rebuild, meshBodies, meshCurves, meshStep, readStep } from './kernel.js';
+import { init, rebuild, meshBodies, meshCurves, meshStep, readStep, exportStepBytes } from './kernel.js';
 import { idb } from '../model/idb.js';
 
 async function fetchWasm(url) {
@@ -80,6 +80,21 @@ onmessage = async (ev) => {
       postMessage({ type: 'result', reqId: msg.reqId, status, bodies: meshes, curves: lines, ms: Date.now() - t }, [...transferables(meshes), ...lines.map((c) => c.lines.buffer)]);
     } catch (err) {
       postMessage({ type: 'result', reqId: msg.reqId, status: {}, bodies: [], curves: [], error: message(err), ms: Date.now() - t });
+    }
+  } else if (msg.type === 'exportStep') {
+    await ready;
+    let bodies = [];
+    try {
+      const imports = await importsFor(msg.features, msg.upTo);
+      const r = rebuild(msg.features, { upTo: msg.upTo, imports });
+      bodies = r.bodies;
+      const pick = msg.parts && msg.parts.length ? bodies.filter((b) => msg.parts.includes(b.id)) : bodies;
+      const bytes = await exportStepBytes(pick);
+      postMessage({ type: 'stepFile', reqId: msg.reqId, bytes }, [bytes.buffer]);
+    } catch (err) {
+      postMessage({ type: 'stepFile', reqId: msg.reqId, error: message(err) || 'Could not write the STEP file' });
+    } finally {
+      for (const b of bodies) try { b.shape.delete(); } catch { /* freed */ }
     }
   } else if (msg.type === 'importStep') {
     await ready;

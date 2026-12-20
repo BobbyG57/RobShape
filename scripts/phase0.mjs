@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import * as R from 'replicad';
 import opencascade from 'replicad-opencascadejs';
-import { init, rebuild, readStep } from '../src/kernel/kernel.js';
+import { init, rebuild, readStep, cylinderOf } from '../src/kernel/kernel.js';
 
 const [, , file, out = '/tmp/p0/out'] = process.argv;
 mkdirSync(out, { recursive: true });
@@ -43,7 +43,7 @@ const run = (name, feats) => {
   const before = vol(part.shape), after = body && vol(body.shape);
   const changed = body && Math.abs(after - before) > 1e-3;
   const ok = !bad.length && valid && changed;
-  log(name, ok, { errors: bad, valid, changed, volume: body && vol(body.shape), faces: body?.shape.faces.length, ms: Date.now() - t });
+  log(name, ok, { errors: bad, warnings: feats.map((f) => r.status[f.id]?.warning).filter(Boolean), valid, changed, volume: body && vol(body.shape), faces: body?.shape.faces.length, ms: Date.now() - t });
   return ok ? r : null;
 };
 
@@ -108,6 +108,32 @@ const hole = [
 // everything on the same part, in order: fillet -> boolean -> shell -> hole
 const all = [...(fillet ? [fillet] : []), ...cut, shell, ...hole];
 const fin = run('All edits on the same part (fillet, boolean, shell, hole)', all) || run('Edits that still build together (boolean, hole)', [...cut, ...hole]);
+
+// 5. Change existing dimensions (direct edits): an existing round hole 1 mm bigger, then the top face 1 mm higher.
+//    Face references are indices into the part as it is before each feature, like the app's picks.
+{
+  const holes = part.shape.faces.map((f, i) => ({ f, i })).filter(({ f }) => f.geomType === 'CYLINDRE' && cylinderOf(f).hole);
+  let hole = null;
+  for (const { i } of holes) {
+    const r = rebuild([imp, { id: 'h', type: 'moveFace', name: 'probe', mode: 'offset', distance: -0.5, faces: [{ b: P, f: i }] }], { imports });
+    if (r.status.h.ok) { hole = { i, d: 2 * cylinderOf(part.shape.faces[i]).r }; break; }
+  }
+  const feats = [];
+  if (hole) feats.push({ id: 'mh', type: 'moveFace', name: `Hole Ø${hole.d.toFixed(3)} -> Ø${(hole.d + 1).toFixed(3)}`, mode: 'offset', distance: -0.5, faces: [{ b: P, f: hole.i }] });
+  const mid = rebuild([imp, ...feats], { imports }).bodies.find((b) => b.id === P).shape;
+  const c0 = topF && topF.f.center;
+  const ti = c0 ? mid.faces.findIndex((f) => f.geomType === 'PLANE' && Math.hypot(f.center.x - c0.x, f.center.y - c0.y, f.center.z - c0.z) < 1e-6) : -1;
+  if (ti >= 0) feats.push({ id: 'mt', type: 'moveFace', name: 'Top face up 1 mm', mode: 'offset', distance: 1, faces: [{ b: P, f: ti }] });
+  report.direct = { hole, holeCandidates: holes.length };
+  const r = run('Direct edits: ' + feats.map((f) => f.name).join(', '), feats);
+  if (r) {
+    const body = r.bodies.find((b) => b.id === P);
+    report.direct.volume = vol(body.shape);
+    report.direct.size = size(body.shape);
+    const blob = R.exportSTEP([{ shape: body.shape, name: part.name }]);
+    writeFileSync(`${out}/direct.step`, new Uint8Array(await blob.arrayBuffer()));
+  }
+}
 
 // export what built, plus the untouched import, as STEP
 const write = (name, shape) => { const blob = R.exportSTEP([{ shape, name }]); return blob.arrayBuffer().then((a) => { writeFileSync(`${out}/${name}.step`, new Uint8Array(a)); return `${out}/${name}.step`; }); };

@@ -213,6 +213,8 @@ export function rebuild(features, { upTo = features.length, imports = new Map() 
   for (let fi = 0; fi < Math.min(upTo, features.length); fi++) {
     const f = features[fi];
     if (f.suppressed) { status[f.id] = { ok: true, suppressed: true }; continue; }
+    const before = bodies.map((b) => [b, b.shape]);
+    let warning = null;
     try {
       if (f.type === 'sketch') {
         const frame = sketchPlane(f, byId, bodies);
@@ -259,6 +261,7 @@ export function rebuild(features, { upTo = features.length, imports = new Map() 
         }
         if (!tool) throw new Error('Profile sketch has no region');
         applyOp(bodies, tool, f);
+        checkValid(bodies, before);
         status[f.id] = { ok: true };
         continue;
       }
@@ -336,14 +339,166 @@ export function rebuild(features, { upTo = features.length, imports = new Map() 
         draftFaces(f, bodies);
       } else if (f.type === 'split') {
         splitParts(f, byId, bodies);
+      } else if (f.type === 'moveFace') {
+        warning = moveFaces(f, bodies);
       }
-      status[f.id] = { ok: true };
+      checkValid(bodies, before);
+      status[f.id] = warning ? { ok: true, warning } : { ok: true };
     } catch (err) {
       // OpenCascade throws bare WebAssembly exceptions with no message.
       status[f.id] = { ok: false, error: err instanceof Error ? err.message : 'The geometry kernel could not build this. Try other references or sizes.' };
     }
   }
   return { bodies, status, curves };
+}
+
+// ---------- result check ----------
+/** Is this a valid solid (no broken faces, gaps or self-intersections OpenCascade can detect)? */
+export function isValidShape(shape) {
+  const oc = R.getOC();
+  const a = new oc.BRepCheck_Analyzer(shape.wrapped, true, false);
+  try { return a.IsValid(); } finally { a.delete(); }
+}
+
+/**
+ * After a feature: every part it changed or added must still be a valid solid. OpenCascade can
+ * "succeed" with broken geometry (a fillet that tears a face, say); that must not reach export.
+ * A part that was already invalid before the feature (some imported files) is let through.
+ * On failure the parts go back to how they were and the feature reports an error.
+ */
+function checkValid(bodies, before) {
+  const old = new Map(before);
+  for (const b of bodies) {
+    if (old.get(b) === b.shape) continue;
+    if (isValidShape(b.shape)) continue;
+    if (old.has(b) && !isValidShape(old.get(b))) continue;
+    bodies.splice(0, bodies.length, ...before.map(([ob, sh]) => { ob.shape = sh; return ob; }));
+    throw new Error(`This would make ${b.name} invalid (broken faces). Try a smaller size or other edges/faces.`);
+  }
+}
+
+// ---------- move face (direct edits for parts without history, such as imports) ----------
+/** Axis, radius and length range of a cylindrical face, and whether it is a hole (concave) or a boss. */
+export function cylinderOf(face) {
+  const oc = R.getOC();
+  const ad = new oc.BRepAdaptor_Surface(face.wrapped, true);
+  let axis;
+  try {
+    const cyl = ad.Cylinder(), ax = cyl.Axis(), l = ax.Location(), d = ax.Direction();
+    axis = { p: [l.X(), l.Y(), l.Z()], d: norm([d.X(), d.Y(), d.Z()]), r: cyl.Radius() };
+    for (const o of [d, l, ax, cyl]) o.delete();
+  } finally { ad.delete(); }
+  const { uMin, uMax } = face.UVBounds;
+  const along = face.edges.flatMap((e) => [0, 0.25, 0.5, 0.75, 1].map((t) => { const v = e.pointAt(t); return dot(sub([v.x, v.y, v.z], axis.p), axis.d); }));
+  const q = face.pointOnSurface(0.5, 0.5), n = face.normalAt();
+  const qv = sub([q.x, q.y, q.z], axis.p);
+  const radial = sub(qv, mul3(axis.d, dot(qv, axis.d)));
+  return { ...axis, lo: Math.min(...along), hi: Math.max(...along), sweep: uMax - uMin, hole: dot([n.x, n.y, n.z], radial) < 0 };
+}
+
+const cylinderSolid = (c, r, shift = [0, 0, 0]) => R.makeCylinder(r, c.hi - c.lo, add3(add3(c.p, mul3(c.d, c.lo)), shift), c.d);
+
+/**
+ * Move face: changes parts that have no feature history (imported STEP), like Onshape's Move face.
+ * Offset mode moves each face along its own normal by `distance` (positive = out of the material,
+ * adding material): a flat face moves, a round hole or boss changes radius.
+ * Translate mode moves faces by `distance` along X, Y, Z or the first face's normal: flat faces
+ * only along their own normal, round holes and bosses in any direction.
+ * Flat faces are moved by adding or cutting the prism they sweep, so their neighbours must be
+ * square to them (walls, through-holes); a round face must go all the way round (both halves can be picked).
+ */
+function moveFaces(f, bodies) {
+  const dist = Number(f.distance);
+  if (!isFinite(dist) || Math.abs(dist) < EPS) throw new Error('Distance must not be zero');
+  if (!f.faces.length) throw new Error('Select faces to move');
+  let warn = null;
+  for (const [bid, idxs] of groupRefs(f.faces, 'f')) {
+    const body = bodyOf(bodies, bid);
+    const all = body.shape.faces;
+    const sel = idxs.map((i) => all[i]).filter(Boolean);
+    if (sel.length !== idxs.length) throw new Error('Face reference lost (part changed)');
+    // read every face before changing anything
+    const plans = [];
+    const rounds = [];
+    const sameCyl = (a, b) => Math.abs(a.r - b.r) < 1e-6 && Math.abs(Math.abs(dot(a.d, b.d)) - 1) < 1e-9 && Math.hypot(...cross(sub(b.p, a.p), a.d)) < 1e-6 && a.hole === b.hole;
+    let cyls = null; // every round face of the part, read once when needed
+    let slanted = 0;
+    for (const face of sel) {
+      if (face.geomType === 'PLANE') {
+        const n = face.normalAt();
+        const pn = norm([n.x, n.y, n.z]);
+        plans.push({ kind: 'plane', face, n: pn });
+        // the faces around it are not extended: say so when one is not square to it (a fillet, a slope)
+        for (const e of face.edges) {
+          const nb = all.find((x) => x !== face && !x.isSame(face) && x.edges.some((y) => y.isSame(e)));
+          if (!nb) continue;
+          const p = e.pointAt(0.5), q = nb.normalAt(p);
+          if (Math.abs(dot(pn, [q.x, q.y, q.z])) > 1e-3) { slanted++; break; }
+        }
+      } else if (face.geomType === 'CYLINDRE') {
+        const c = cylinderOf(face);
+        if (rounds.some((o) => o.members.some((m) => m.isSame(face)))) continue;
+        // a round face is often split in two at a seam: take every face of the same cylinder that touches it
+        cyls ??= all.filter((x) => x.geomType === 'CYLINDRE').map((x) => ({ face: x, c: cylinderOf(x) }));
+        const group = { ...c, members: [face], sweep: c.sweep };
+        let grew = true;
+        while (grew) {
+          grew = false;
+          for (const o of cyls) {
+            if (group.members.some((m) => m.isSame(o.face)) || !sameCyl(group, o.c)) continue;
+            const t = dot(sub(o.c.p, group.p), group.d), sg = Math.sign(dot(o.c.d, group.d));
+            const lo = t + Math.min(sg * o.c.lo, sg * o.c.hi), hi = t + Math.max(sg * o.c.lo, sg * o.c.hi);
+            if (lo > group.hi + 1e-6 || hi < group.lo - 1e-6) continue;
+            group.members.push(o.face);
+            group.sweep += o.c.sweep;
+            group.lo = Math.min(group.lo, lo);
+            group.hi = Math.max(group.hi, hi);
+            grew = true;
+          }
+        }
+        rounds.push(group);
+      } else throw new Error('Only flat faces and round holes or bosses can be moved');
+    }
+    for (const c of rounds) {
+      if (c.sweep < 2 * Math.PI - 1e-6) throw new Error('Only round faces that go all the way round (holes, bosses) can be moved; this one is part of a rounded edge or slot');
+      plans.push({ kind: 'round', c });
+    }
+    const n0 = plans[0].kind === 'plane' ? plans[0].n : null;
+    const dirs = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
+    let move = null;
+    if (f.mode === 'translate') {
+      const d = dirs[f.dir] || n0;
+      if (!d) throw new Error('Pick a direction (X, Y or Z) to move a round face');
+      move = mul3(d, dist * (f.flip ? -1 : 1));
+    }
+    let shape = body.shape;
+    for (const pl of plans) {
+      if (pl.kind === 'plane') {
+        let d = dist;
+        if (move) {
+          d = dot(move, pl.n);
+          if (Math.abs(Math.abs(d) - Math.hypot(...move)) > 1e-6) throw new Error('A flat face can only move along its own normal');
+        }
+        const prism = R.basicFaceExtrusion(pl.face, new R.Vector(mul3(pl.n, d)));
+        shape = d > 0 ? shape.fuse(prism) : shape.cut(prism);
+      } else {
+        const { c } = pl;
+        if (move) {
+          // fill the old hole (or remove the old boss) and make it again at the new place
+          shape = c.hole ? shape.fuse(cylinderSolid(c, c.r)).cut(cylinderSolid(c, c.r, move)) : shape.cut(cylinderSolid(c, c.r)).fuse(cylinderSolid(c, c.r, move));
+        } else {
+          // offset out of the material: a hole gets smaller, a boss bigger
+          const r = c.hole ? c.r - dist : c.r + dist;
+          if (!(r > EPS)) throw new Error(`That would close a Ø${(2 * c.r).toFixed(2)} mm hole completely`);
+          if (c.hole) shape = r > c.r ? shape.cut(cylinderSolid(c, r)) : shape.fuse(cylinderSolid(c, c.r)).cut(cylinderSolid(c, r));
+          else shape = r > c.r ? shape.fuse(cylinderSolid(c, r)) : shape.cut(cylinderSolid(c, c.r).cut(cylinderSolid(c, r)));
+        }
+      }
+    }
+    body.shape = shape;
+    if (slanted) warn = `${slanted} moved flat face${slanted > 1 ? 's meet' : ' meets'} a fillet or sloped face, which was not extended; check the edges around ${slanted > 1 ? 'them' : 'it'}.`;
+  }
+  return warn;
 }
 
 function usableSketch(id, byId, status, frames, missing) {
@@ -855,6 +1010,15 @@ function importBodies(f, data) {
   }
   if (!out.length) throw new Error('The imported file has no solids');
   return out;
+}
+
+// ---------- STEP export ----------
+const hex = (c) => '#' + c.map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, '0')).join('');
+/** STEP file (mm) of the given parts, each a named solid with its colour (the app's part colour if it has none). */
+export async function exportStepBytes(bodies) {
+  if (!bodies.length) throw new Error('Nothing to export');
+  const blob = R.exportSTEP(bodies.map((b) => ({ shape: b.shape, name: b.name, color: b.color ? hex(b.color) : '#b4c3d6' })), { unit: 'MM', modelUnit: 'MM' });
+  return new Uint8Array(await blob.arrayBuffer());
 }
 
 // wasm: a URL string, or bytes already fetched (so the page can show download progress)

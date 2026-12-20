@@ -4,6 +4,8 @@
  * Feature JSON is what the kernel replays (src/kernel/kernel.js).
  */
 
+import { lastUnits, MM_PER, type LengthUnit } from './units';
+
 export type PlaneId = 'XY' | 'XZ' | 'YZ';
 export type Vec2 = [number, number];
 
@@ -327,6 +329,8 @@ export interface ImportedFile {
 export interface RsDocument {
   version: 1;
   name: string;
+  /** length unit the user types and reads in; geometry is always stored in mm. Missing = mm. */
+  units?: LengthUnit;
   tabs: Tab[];
   imports: ImportedFile[];
 }
@@ -370,7 +374,7 @@ export function starterDocument(): RsDocument {
       { id: 'ex3', type: 'extrude', name: 'Extrude 3', sketch: 'sk3', depth: 100, symmetric: true, op: 'remove' },
     ],
   };
-  return { version: 1, name: 'Untitled document', tabs: [ps, emptyAssembly('Assembly 1')], imports: [] };
+  return { version: 1, name: 'Untitled document', units: lastUnits(), tabs: [ps, emptyAssembly('Assembly 1')], imports: [] };
 }
 
 /** Repair a document loaded from storage or a file, so older or hand-edited JSON still opens. */
@@ -381,5 +385,6 @@ export function normalizeDocument(raw: unknown): RsDocument {
     if (t.kind === 'assembly') return { ...emptyAssembly(t.name), ...t, groups: t.groups ?? [], connectors: t.connectors ?? [] };
     return { ...emptyPartStudio(t.name), ...t, rollback: (t as PartStudio).rollback ?? null };
   });
-  return { version: 1, name: d.name || 'Untitled document', tabs, imports: d.imports ?? [] };
+  const units = d.units && d.units in MM_PER ? d.units : 'mm';
+  return { version: 1, name: d.name || 'Untitled document', units, tabs, imports: d.imports ?? [] };
 }

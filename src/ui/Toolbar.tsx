@@ -1,3 +1,4 @@
+import { formatLength, parseLength, parseNumber, useUnits } from '../model/units';
 import { createPortal } from 'react-dom';
 import { icons, type IconName } from '../components/icons';
 
@@ -91,39 +92,56 @@ export function Segmented<T extends string>({ value, options, onChange }: { valu
 
 /** Number input that accepts simple expressions (e.g. 25/2) and only reports valid numbers. */
 export function NumberField({ label, value, unit, onChange, min }: { label: string; value: number; unit?: string; onChange: (v: number) => void; min?: number }) {
+  return <NumInput label={label} text={String(value)} unit={unit} parse={parseNumber} prev={value} onChange={onChange} min={min} />;
+}
+
+/**
+ * Length input in the document's units (value and onChange are in mm). Accepts expressions and
+ * any unit, e.g. 3' 6", 1/2", 25 mm, 2*1.5in; a bare number is in the document unit.
+ */
+export function LengthField({ label, value, onChange, min }: { label: string; value: number; onChange: (v: number) => void; min?: number }) {
+  const units = useUnits();
   return (
-    <label className="fd-field">
-      <span>{label}</span>
-      <span className="fd-number">
-        <input
-          type="text"
-          inputMode="decimal"
-          defaultValue={String(value)}
-          key={String(value)}
-          onBlur={(e) => commitNum(e.currentTarget.value, onChange, min, e.currentTarget, value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') commitNum(e.currentTarget.value, onChange, min, e.currentTarget, value);
-          }}
-        />
-        {unit && <em>{unit}</em>}
-      </span>
-    </label>
+    <NumInput
+      length
+      label={label}
+      text={formatLength(value, units)}
+      unit={units === 'ft' ? undefined : units}
+      parse={(s) => parseLength(s, units)}
+      prev={value}
+      onChange={onChange}
+      min={min}
+    />
   );
 }
 
-function commitNum(s: string, onChange: (v: number) => void, min: number | undefined, el: HTMLInputElement, prev: number) {
-  const t = s.trim().replace(/(mm|deg|°)$/, '');
-  let v = NaN;
-  if (/^[\d\s.+\-*/()]+$/.test(t)) {
-    try {
-      v = Number(Function('"use strict";return (' + t + ')')());
-    } catch {
-      v = NaN;
+function NumInput(p: { length?: boolean; label: string; text: string; unit?: string; parse: (s: string) => number; prev: number; onChange: (v: number) => void; min?: number }) {
+  const commit = (el: HTMLInputElement) => {
+    const v = p.parse(el.value);
+    if (!Number.isFinite(v) || (p.min !== undefined && v < p.min)) {
+      el.value = p.text;
+      return;
     }
-  }
-  if (!Number.isFinite(v) || (min !== undefined && v < min)) {
-    el.value = String(prev);
-    return;
-  }
-  if (v !== prev) onChange(+v.toFixed(6));
+    const r = +v.toFixed(6);
+    if (r !== p.prev) p.onChange(r);
+    else el.value = p.text;
+  };
+  return (
+    <label className="fd-field">
+      <span>{p.label}</span>
+      <span className="fd-number">
+        <input
+          type="text"
+          inputMode={p.length ? 'text' : 'decimal'}
+          defaultValue={p.text}
+          key={p.text}
+          onBlur={(e) => commit(e.currentTarget)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commit(e.currentTarget);
+          }}
+        />
+        {p.unit && <em>{p.unit}</em>}
+      </span>
+    </label>
+  );
 }

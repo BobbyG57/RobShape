@@ -16,6 +16,10 @@ A stripped-down, Onshape-style CAD tool in the browser, with a blue palette. A d
   to the second. Fastened, Slider and Planar mates (Revolute is in the mate dialog) with Flip primary, Reorient and an
   optional offset. **Mate connector** tool for named connectors with their own offset. Fix, Group, Hide / Isolate /
   Show all, a right-click menu on parts, and dragging parts along their free motion.
+- **Documents page** (the home page, or click the RobShape logo): every document in this browser, in folders you
+  create, rename, nest and drag documents into. A Recently opened strip with thumbnails, sort by name, modified, last
+  opened or created (list or thumbnail view), search, a right-click menu (open, rename, move to, duplicate, trash),
+  a Trash with restore, and Import (STEP, Onshape export or document file) straight into a new document.
 - **Units**: pick mm, in or ft for the document in the top bar. Geometry is stored in mm; the unit only changes what
   you type and read (feature fields, sketch dimensions, live readouts). Any field takes any unit and simple maths:
   `3' 6"`, `3'-6 1/2"`, `1 ft 2 in`, `1/2"`, `25 mm`, `2*1.5in`; a bare number is in the document unit. Feet show as

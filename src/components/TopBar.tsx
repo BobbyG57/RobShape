@@ -9,6 +9,8 @@ interface Props {
   units: LengthUnit;
   onUnits: (u: LengthUnit) => void;
   kernel: KernelState;
+  /** back to the documents page */
+  onHome: () => void;
   onNew: () => void;
   onOpen: () => void;
   onDownload: () => void;
@@ -16,7 +18,7 @@ interface Props {
   onOnshape: () => void;
 }
 
-export function TopBar({ docName, onRename, units, onUnits, kernel, onNew, onOpen, onDownload, onImport, onOnshape }: Props) {
+export function TopBar({ docName, onRename, units, onUnits, kernel, onHome, onNew, onOpen, onDownload, onImport, onOnshape }: Props) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(docName);
   const [menu, setMenu] = useState(false);
@@ -45,16 +47,17 @@ export function TopBar({ docName, onRename, units, onUnits, kernel, onNew, onOpe
   return (
     <header className="topbar">
       <div className="docbar">
-        <div className="brand">
+        <button className="brand brand-home" title="Documents" onClick={onHome}>
           {icons.logo}
           <span className="brand-name">
             Rob<b>Shape</b>
           </span>
-        </div>
+        </button>
         <div className="doc-menu" ref={menuRef}>
           <button className="doc-menu-btn" title="Document menu" onClick={() => setMenu(!menu)}>{icons.menu}</button>
           {menu && (
             <div className="tab-menu doc-menu-list">
+              <button onClick={() => { setMenu(false); onHome(); }}>{icons.home} Documents</button>
               <button onClick={() => { setMenu(false); onNew(); }}>{icons.newDoc} New document</button>
               <button onClick={() => { setMenu(false); onOpen(); }}>{icons.upload} Open document file…</button>
               <button onClick={() => { setMenu(false); onDownload(); }}>{icons.download} Download document file</button>

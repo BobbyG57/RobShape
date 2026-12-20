@@ -31,7 +31,7 @@ class KernelClient {
         if (!p) return;
         this.pending.delete(m.reqId);
         if (m.type === 'superseded') p.resolve(null);
-        else if (m.type === 'result') p.resolve({ status: m.status, bodies: m.bodies, error: m.error, ms: m.ms });
+        else if (m.type === 'result') p.resolve({ status: m.status, bodies: m.bodies, curves: m.curves ?? [], error: m.error, ms: m.ms });
         else if (m.type === 'stepResult') (m.error ? p.reject(new Error(m.error)) : p.resolve(m.parts));
       }
     };

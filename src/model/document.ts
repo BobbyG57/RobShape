@@ -125,8 +125,62 @@ export interface PlaneFeature extends FeatureBase {
   base: PlaneId;
   offset: number;
 }
+/** Sweeps a sketch's regions along a path: another sketch's curves (one chain) or a helix. */
+export interface SweepFeature extends FeatureBase {
+  type: 'sweep';
+  /** profile sketch */
+  sketch: string;
+  /** path: id of a sketch or a helix feature */
+  path: string;
+  op: BodyOp;
+}
+/** Plane-like reference: a default plane, a Plane feature or a flat face of a part. */
+export interface PlaneRef {
+  plane?: PlaneId;
+  planeRef?: string;
+  face?: FaceRef;
+}
+/** Cuts parts with a plane; each separate solid becomes its own part. */
+export interface SplitFeature extends FeatureBase {
+  type: 'split';
+  targets: string[];
+  tool: PlaneRef;
+  /** front = the side the plane's normal points to */
+  keep: 'both' | 'front' | 'back';
+}
+/**
+ * Tapers faces. The fixed end is the bottom or top of the picked faces along the pull direction
+ * (found from the faces), or a picked flat face. Positive angles lean faces inward away from the fixed end.
+ */
+export interface DraftFeature extends FeatureBase {
+  type: 'draft';
+  faces: FaceRef[];
+  angle: number;
+  fixedAt: 'bottom' | 'top';
+  neutral?: FaceRef;
+  outward?: boolean;
+}
+/** Helix around a sketch circle, a circular edge or a cylindrical face. A curve, usable as a sweep path. */
+export interface HelixFeature extends FeatureBase {
+  type: 'helix';
+  ref: { circle?: { sketch: string; ent: string }; edge?: EdgeRef; face?: FaceRef };
+  mode: 'pitch' | 'turns';
+  height: number;
+  pitch: number;
+  turns: number;
+  /** on a cylindrical face: use the face's length as the height */
+  fitHeight?: boolean;
+  flip?: boolean;
+  leftHand?: boolean;
+  /** degrees, from world X (vertical axes) or the horizontal direction */
+  startAngle?: number;
+}
 export type Feature =
   | SketchFeature
+  | SweepFeature
+  | SplitFeature
+  | DraftFeature
+  | HelixFeature
   | ExtrudeFeature
   | RevolveFeature
   | FilletFeature
@@ -134,6 +188,10 @@ export type Feature =
   | BooleanFeature
   | PlaneFeature;
 export type FeatureType = Feature['type'];
+
+/** Is this sketch consumed by a feature (extruded, revolved or swept, or used as a sweep path)? */
+export const sketchUsed = (features: Feature[], id: string) =>
+  features.some((o) => ((o.type === 'extrude' || o.type === 'revolve' || o.type === 'sweep') && o.sketch === id) || (o.type === 'sweep' && o.path === id));
 
 export interface PartStudio {
   kind: 'partStudio';

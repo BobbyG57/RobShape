@@ -6,8 +6,10 @@ import type { MeshPart, RebuildResult } from '../kernel/types';
 import {
   endIndex,
   nextName,
+  sketchUsed,
   uid,
   type BodyOp,
+  type EdgeRef,
   type FaceRef,
   type Feature,
   type FeatureType,
@@ -33,10 +35,15 @@ export const FEATURE_LABEL: Record<FeatureType, string> = {
   shell: 'Shell',
   boolean: 'Boolean',
   plane: 'Plane',
+  sweep: 'Sweep',
+  split: 'Split',
+  draft: 'Draft',
+  helix: 'Helix',
 };
 
 /** Features whose references are picked on the model as it was before them. */
-const PICKS_GEOMETRY = new Set<FeatureType>(['fillet', 'chamfer', 'shell', 'boolean']);
+const PICKS_GEOMETRY = new Set<FeatureType>(['fillet', 'chamfer', 'shell', 'boolean', 'draft', 'split']);
+const DRAFT_FIXED_COLOR = 0xe0a100;
 const PLANE_OF_NAME: Record<PlaneName, PlaneId> = { Top: 'XY', Front: 'XZ', Right: 'YZ' };
 
 interface Editing {
@@ -78,6 +85,10 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
   const [skStatus, setSkStatus] = useState<SketchStatus | null>(null);
   const [sketchUi, setSketchUi] = useState<{ tool: SketchTool; construction: boolean; conKind?: string | null }>({ tool: 'line', construction: false });
   const [boolField, setBoolField] = useState<'targets' | 'tools'>('targets');
+  const [splitField, setSplitField] = useState<'targets' | 'tool'>('targets');
+  const [draftField, setDraftField] = useState<'faces' | 'neutral'>('faces');
+  const pickFieldRef = useRef({ splitField, draftField });
+  pickFieldRef.current = { splitField, draftField };
   const [planeVisible, setPlaneVisible] = useState<Record<PlaneName, boolean>>({ Top: true, Front: true, Right: true });
   const sketcher = useRef<Sketcher | null>(null);
   const editingRef = useRef(editing);
@@ -97,8 +108,29 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       upTo = Math.max(end, editing.index + 1);
     }
     if (PICKS_GEOMETRY.has(editing.draft.type)) upTo = editing.index;
+    // a helix changes no part, so it is shown while editing; later features stay out so picks match
+    if (editing.draft.type === 'helix') upTo = editing.index + 1;
     return { features, upTo };
   }, [ps.features, end, editing]);
+
+  // result preview for features picked on the model before them (draft, split, fillet...): drawn as edges
+  const previewBuild = useMemo(() => {
+    if (!editing || !PICKS_GEOMETRY.has(editing.draft.type)) return null;
+    return { features: build.features, upTo: editing.index + 1 };
+  }, [editing, build]);
+  const [preview, setPreview] = useState<RebuildResult | null>(null);
+  useEffect(() => {
+    setPreview(null);
+    if (!previewBuild) return;
+    let live = true;
+    const t = setTimeout(() => {
+      kernel.rebuild(ps.id + ':preview', previewBuild.features, previewBuild.upTo).then((r) => live && r && setPreview(r), () => {});
+    }, 120);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [ps.id, previewBuild]);
 
   useEffect(() => {
     let live = true;
@@ -158,11 +190,14 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     return () => viewer.setPlanesVisible(true);
   }, [viewer, isSketching, planeVisible]);
 
+  const splitTool = editing?.draft.type === 'split' ? editing.draft.tool : null;
+  const splitPlane = splitTool?.plane && !splitTool.planeRef && !splitTool.face ? splitTool.plane : null;
   useEffect(() => {
-    const p = hoverPick?.plane && !hoverPick.planeRef && !hoverPick.face ? hoverPick : selPlane?.plane && !selPlane.planeRef && !selPlane.face ? selPlane : null;
-    viewer.highlightPlane(p ? (PLANE_LABEL[p.plane!] as PlaneName) : null);
+    const isDefault = (s: PlaneSel | null) => !!s?.plane && !s.planeRef && !s.face;
+    const p = isDefault(hoverPick) ? hoverPick!.plane! : isDefault(selPlane) ? selPlane!.plane! : splitPlane;
+    viewer.highlightPlane(p ? (PLANE_LABEL[p] as PlaneName) : null);
     return () => viewer.highlightPlane(null);
-  }, [viewer, selPlane, hoverPick]);
+  }, [viewer, selPlane, hoverPick, splitPlane]);
 
   // faces: preselected (idle), hovered while picking a sketch plane, and the face being sketched on
   const activeFace = editing?.draft.type === 'sketch' ? editing.draft.face : undefined;
@@ -201,6 +236,9 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     if (d?.type === 'boolean') {
       viewer.setSelection([]);
       viewer.setTints(new Map([...d.targets.map((id) => [id, COLORS.select] as const), ...d.tools.map((id) => [id, 0xe0a100] as const)]));
+    } else if (d?.type === 'split') {
+      viewer.setSelection([]);
+      viewer.setTints(new Map(d.targets.map((id) => [id, COLORS.select] as const)));
     } else {
       viewer.setTints(new Map());
       viewer.setSelection(editing ? [] : selParts);
@@ -208,7 +246,12 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
   }, [viewer, editing, selParts, objects]);
 
   // picked edges (fillet / chamfer) in the selection colour
-  const pickedEdges = editing && (editing.draft.type === 'fillet' || editing.draft.type === 'chamfer') ? editing.draft.edges : null;
+  const pickedEdges =
+    editing && (editing.draft.type === 'fillet' || editing.draft.type === 'chamfer')
+      ? editing.draft.edges
+      : editing?.draft.type === 'helix' && editing.draft.ref.edge
+        ? [editing.draft.ref.edge]
+        : null;
   useEffect(() => {
     const set = new Set((pickedEdges ?? []).map((r) => r.b + ':' + r.e));
     for (const o of objects)
@@ -218,24 +261,81 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       });
   }, [objects, pickedEdges]);
 
-  // picked faces (shell) as an overlay
-  const pickedFaces = editing?.draft.type === 'shell' ? editing.draft.faces : null;
+  // picked faces as an overlay: shell and draft faces, helix and split faces in the selection colour,
+  // the draft's fixed face in amber
+  const d0 = editing?.draft;
+  const pickedFaces: FaceRef[] | null =
+    d0?.type === 'shell' || d0?.type === 'draft'
+      ? d0.faces
+      : d0?.type === 'helix' && d0.ref.face
+        ? [d0.ref.face]
+        : d0?.type === 'split' && d0.tool.face
+          ? [d0.tool.face]
+          : null;
+  const fixedFace = d0?.type === 'draft' ? d0.neutral : undefined;
+  const pickedKey = JSON.stringify([pickedFaces, fixedFace]);
   useEffect(() => {
-    if (!pickedFaces?.length) return;
+    if (!pickedFaces?.length && !fixedFace) return;
     const g = new THREE.Group();
     const mat = new THREE.MeshBasicMaterial({ color: COLORS.select, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthTest: false });
-    for (const r of pickedFaces) {
+    const fixedMat = new THREE.MeshBasicMaterial({ color: DRAFT_FIXED_COLOR, transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthTest: false });
+    for (const [r, m] of [...(pickedFaces ?? []).map((r) => [r, mat] as const), ...(fixedFace ? [[fixedFace, fixedMat] as const] : [])]) {
       const part = objects.find((o) => o.id === r.b)?.part;
       const geo = part && faceGeometry(part, r.f);
-      if (geo) g.add(new THREE.Mesh(geo, mat));
+      if (geo) g.add(new THREE.Mesh(geo, m));
     }
     viewer.overlay.add(g);
     return () => {
       viewer.overlay.remove(g);
       g.traverse((c) => (c as THREE.Mesh).geometry?.dispose());
       mat.dispose();
+      fixedMat.dispose();
     };
-  }, [viewer, objects, pickedFaces]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewer, objects, pickedKey]);
+
+  // the result of a draft / split / fillet... while it is being edited, as blue edges over the model
+  useEffect(() => {
+    if (!preview?.bodies.length) return;
+    const g = new THREE.Group();
+    const mat = new THREE.LineBasicMaterial({ color: COLORS.plane, transparent: true, opacity: 0.9, depthTest: false });
+    for (const b of preview.bodies)
+      for (const e of b.edges) {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(e, 3));
+        const l = new THREE.LineSegments(geo, mat);
+        l.renderOrder = 4;
+        g.add(l);
+      }
+    viewer.overlay.add(g);
+    return () => {
+      viewer.overlay.remove(g);
+      g.traverse((c) => (c as THREE.LineSegments).geometry?.dispose());
+      mat.dispose();
+    };
+  }, [viewer, preview]);
+
+  // helixes and other curves
+  const editingCurve = editing?.draft.type === 'helix' ? editing.draft.id : null;
+  useEffect(() => {
+    const curves = result?.curves ?? [];
+    if (!curves.length) return;
+    const g = new THREE.Group();
+    const mats: THREE.Material[] = [];
+    for (const c of curves) {
+      const mat = new THREE.LineBasicMaterial({ color: c.id === editingCurve ? COLORS.select : SKETCH_COLORS.node });
+      mats.push(mat);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(c.lines, 3));
+      g.add(new THREE.LineSegments(geo, mat));
+    }
+    viewer.overlay.add(g);
+    return () => {
+      viewer.overlay.remove(g);
+      g.traverse((c) => (c as THREE.LineSegments).geometry?.dispose());
+      mats.forEach((m) => m.dispose());
+    };
+  }, [viewer, result, editingCurve]);
 
   // ---------- sketches and datum planes drawn in the viewport ----------
   useEffect(() => {
@@ -246,7 +346,10 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       if (i >= visibleEnd || f.suppressed) return;
       if (f.type === 'plane') {
         const m = planeMatrix(f.base, f.offset);
-        const sel = selPlane?.planeRef === f.id || (editing?.draft.type === 'plane' && editing.draft.id === f.id);
+        const sel =
+          selPlane?.planeRef === f.id ||
+          (editing?.draft.type === 'plane' && editing.draft.id === f.id) ||
+          (editing?.draft.type === 'split' && editing.draft.tool.planeRef === f.id);
         const pg = new THREE.Group();
         pg.matrixAutoUpdate = false;
         pg.matrix.copy(m);
@@ -263,7 +366,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
         g.add(pg);
       }
       if (f.type === 'sketch' && !(editing && editing.draft.id === f.id)) {
-        const used = feats.some((o) => (o.type === 'extrude' || o.type === 'revolve') && o.sketch === f.id);
+        const used = sketchUsed(feats, f.id);
         if (used && !f.show) return;
         const fr = sketchFrameOf(f, feats, result, result?.bodies);
         if (!fr) return;
@@ -326,12 +429,37 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
         case 'plane':
           draft = { ...base, type, base: selPlane?.plane && !selPlane.planeRef ? selPlane.plane : 'XY', offset: 20 };
           break;
+        case 'sweep': {
+          // profile = the sketch before last, path = the last sketch or helix (draw the path last, like Onshape users do)
+          const paths = before.filter((f) => !f.suppressed && (f.type === 'sketch' || f.type === 'helix'));
+          const path = paths[paths.length - 1]?.id ?? '';
+          const profile = [...sketches].reverse().find((s) => s.id !== path)?.id ?? '';
+          draft = { ...base, type, sketch: profile, path, op };
+          break;
+        }
+        case 'split': {
+          // selected parts (or the only part) are cut; a preselected plane, or a face of another part, cuts them
+          const targets = selParts.length ? [...selParts] : result?.bodies.length === 1 ? [result.bodies[0].id] : [];
+          const tool = selPlane && !(selPlane.face && targets.includes(selPlane.face.b)) ? { ...selPlane } : {};
+          draft = { ...base, type, keep: 'both', targets, tool };
+          setSplitField(targets.length ? 'tool' : 'targets');
+          break;
+        }
+        case 'draft':
+          draft = { ...base, type, faces: [], angle: 3, fixedAt: 'bottom' };
+          setDraftField('faces');
+          break;
+        case 'helix': {
+          const circle = [...sketches].reverse().flatMap((s) => s.ents.filter((e) => e.t === 'circle').map((e) => ({ sketch: s.id, ent: e.id })))[0];
+          draft = { ...base, type, ref: circle ? { circle } : {}, mode: 'pitch', height: 20, pitch: 5, turns: 4, fitHeight: true, startAngle: 0 };
+          break;
+        }
       }
       setSelParts([]);
       setSelPlane(null);
       setEditing({ draft, isNew: true, index, pickPlane });
     },
-    [end, ps.features, hasBody, selPlane, selParts],
+    [end, ps.features, hasBody, selPlane, selParts, result],
   );
 
   const edit = (id: string) => {
@@ -424,7 +552,9 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     };
     const paintHover = (l: THREE.LineSegments | null) => {
       if (hoverEdge === l) return;
-      const set = new Set(((editingRef.current?.draft as { edges?: { b: string; e: number }[] }).edges ?? []).map((r) => r.b + ':' + r.e));
+      const cur = editingRef.current?.draft;
+      const picked: EdgeRef[] = cur?.type === 'fillet' || cur?.type === 'chamfer' ? cur.edges : cur?.type === 'helix' && cur.ref.edge ? [cur.ref.edge] : [];
+      const set = new Set(picked.map((r) => r.b + ':' + r.e));
       if (hoverEdge) {
         const k = hoverEdge.userData.bodyId + ':' + hoverEdge.userData.edgeIndex;
         (hoverEdge.material as THREE.LineBasicMaterial).color.setHex(set.has(k) ? COLORS.select : COLORS.edge);
@@ -432,13 +562,27 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       hoverEdge = l;
       if (l) (l.material as THREE.LineBasicMaterial).color.setHex(COLORS.hover);
     };
-    const pickFace = (e: PointerEvent) => {
+    const pickFace = (e: PointerEvent, kinds?: string[]) => {
       const hit = viewer.hitBody(e);
       if (!hit) return null;
       const part = hit.object.userData.part as MeshPart;
       const f = faceOfTriangle(part, hit.faceIndex);
-      return f < 0 ? null : { b: hit.bodyId, f };
+      if (f < 0) return null;
+      if (kinds && part.faceKinds && !kinds.includes(part.faceKinds[f])) return null;
+      return { b: hit.bodyId, f };
     };
+    const partOf = (id: string) => objects.find((o) => o.id === id)?.part;
+    /** helix axis under the pointer: a circular edge, else a cylindrical face */
+    const pickHelixRef = (e: PointerEvent): { edge?: EdgeRef; face?: FaceRef; line?: THREE.LineSegments } | null => {
+      const l = pickEdge(e);
+      if (l) {
+        const ref = { b: l.userData.bodyId as string, e: l.userData.edgeIndex as number };
+        if (partOf(ref.b)?.edgeKinds?.[ref.e] === 'CIRCLE') return { edge: ref, line: l };
+      }
+      const face = pickFace(e, ['CYLINDRE']);
+      return face ? { face } : null;
+    };
+    const DRAFTABLE = ['PLANE', 'CYLINDRE', 'CONE'];
     const pickPlaneFeature = (e: PointerEvent) => {
       const ray = viewer.ray(e);
       const fills: THREE.Object3D[] = [];
@@ -484,6 +628,20 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
           viewer.setCursor(l ? 'pointer' : '');
         } else if (draftType === 'shell') viewer.setCursor(pickFace(e) ? 'pointer' : '');
         else if (draftType === 'boolean') viewer.setCursor(viewer.hitBody(e) ? 'pointer' : '');
+        else if (draftType === 'draft') {
+          const neutral = pickFieldRef.current.draftField === 'neutral';
+          viewer.setCursor(pickFace(e, neutral ? ['PLANE'] : DRAFTABLE) ? 'pointer' : '');
+        } else if (draftType === 'split') {
+          if (pickFieldRef.current.splitField === 'tool') {
+            const t = pickSketchTarget(e);
+            setHoverTarget(t);
+            viewer.setCursor(t ? 'pointer' : '');
+          } else viewer.setCursor(viewer.hitBody(e) ? 'pointer' : '');
+        } else if (draftType === 'helix') {
+          const h = pickHelixRef(e);
+          paintHover(h?.line ?? null);
+          viewer.setCursor(h ? 'pointer' : '');
+        }
         else if (!draftType) viewer.setCursor(viewer.hitBody(e) || pickAnyPlane(e) ? 'pointer' : '');
       },
       click(e) {
@@ -529,6 +687,44 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
         if (draftType === 'boolean') {
           const hit = viewer.hitBody(e);
           if (hit) toggleBooleanPart(hit.bodyId);
+          return true;
+        }
+        if (draftType === 'draft') {
+          const neutral = pickFieldRef.current.draftField === 'neutral';
+          const ref = pickFace(e, neutral ? ['PLANE'] : DRAFTABLE);
+          if (!ref) return true;
+          const same = (r?: FaceRef) => !!r && r.b === ref.b && r.f === ref.f;
+          setDraft((d) => {
+            const f = d as Extract<Feature, { type: 'draft' }>;
+            if (neutral) return { ...f, neutral: same(f.neutral) ? undefined : ref, faces: f.faces.filter((r) => !same(r)) };
+            const has = f.faces.some(same);
+            return { ...f, faces: has ? f.faces.filter((r) => !same(r)) : [...f.faces, ref], neutral: same(f.neutral) ? undefined : f.neutral };
+          });
+          if (neutral) setDraftField('faces'); // one fixed face; go back to picking faces
+          return true;
+        }
+        if (draftType === 'split') {
+          if (pickFieldRef.current.splitField === 'tool') {
+            const t = pickSketchTarget(e);
+            if (t) {
+              setHoverTarget(null);
+              setDraft((d) => ({ ...(d as Extract<Feature, { type: 'split' }>), tool: { ...t } }));
+            }
+          } else {
+            const hit = viewer.hitBody(e);
+            if (hit)
+              setDraft((d) => {
+                const f = d as Extract<Feature, { type: 'split' }>;
+                return { ...f, targets: f.targets.includes(hit.bodyId) ? f.targets.filter((x) => x !== hit.bodyId) : [...f.targets, hit.bodyId] };
+              });
+          }
+          return true;
+        }
+        if (draftType === 'helix') {
+          const h = pickHelixRef(e);
+          if (!h) return true;
+          hoverEdge = null;
+          setDraft((d) => ({ ...(d as Extract<Feature, { type: 'helix' }>), ref: h.edge ? { edge: h.edge } : { face: h.face } }));
           return true;
         }
         if (draftType === 'plane') {
@@ -630,21 +826,21 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     [
       { id: 'extrude', label: 'Extrude', icon: 'extrude', shortcut: 'Shift+E', onClick: () => start('extrude') },
       { id: 'revolve', label: 'Revolve', icon: 'revolve', shortcut: 'Shift+W', onClick: () => start('revolve') },
-      { id: 'sweep', label: 'Sweep', icon: 'sweep', soon: true },
+      { id: 'sweep', label: 'Sweep', icon: 'sweep', onClick: () => start('sweep') },
     ],
     [
       { id: 'fillet', label: 'Fillet', icon: 'fillet', shortcut: 'Shift+F', onClick: () => start('fillet') },
       { id: 'chamfer', label: 'Chamfer', icon: 'chamfer', onClick: () => start('chamfer') },
-      { id: 'draft', label: 'Draft', icon: 'draft', soon: true },
+      { id: 'draft', label: 'Draft', icon: 'draft', onClick: () => start('draft') },
       { id: 'shell', label: 'Shell', icon: 'shell', onClick: () => start('shell') },
     ],
     [
       { id: 'boolean', label: 'Boolean', icon: 'boolean', onClick: () => start('boolean') },
-      { id: 'split', label: 'Split', icon: 'split', soon: true },
+      { id: 'split', label: 'Split', icon: 'split', onClick: () => start('split') },
     ],
     [
       { id: 'plane', label: 'Plane', icon: 'plane', onClick: () => start('plane') },
-      { id: 'helix', label: 'Helix', icon: 'helix', soon: true },
+      { id: 'helix', label: 'Helix', icon: 'helix', onClick: () => start('helix') },
     ],
   ] as ToolDef[][]).map((g) => g.map((t) => ({ ...t, active: draft?.type === t.id, disabled: !!editing && !t.soon })));
 
@@ -688,7 +884,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
   ];
 
   // ---------- dialog ----------
-  const status = draft ? result?.status[draft.id] : undefined;
+  const status = draft ? (PICKS_GEOMETRY.has(draft.type) ? preview : result)?.status[draft.id] : undefined;
   const sketchesBefore = editing
     ? build.features.slice(0, editing.index).filter((f): f is SketchFeature => f.type === 'sketch')
     : [];
@@ -804,6 +1000,141 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
                 <label className="fd-check"><input type="checkbox" checked={!!draft.keepTools} onChange={(e) => upd({ keepTools: e.target.checked })} /> Keep tools</label>
               </>
             )}
+          </>
+        );
+        break;
+      }
+      case 'sweep': {
+        const paths = build.features.slice(0, editing.index).filter((f) => f.type === 'sketch' || f.type === 'helix');
+        canOk = !!draft.sketch && !!draft.path && draft.sketch !== draft.path;
+        body = (
+          <>
+            <Segmented<BodyOp>
+              value={draft.op}
+              options={[['new', 'New'], ['add', 'Add'], ['remove', 'Remove'], ['intersect', 'Intersect']]}
+              onChange={(op) => upd({ op })}
+            />
+            <label className="fd-field">
+              <span>Profile</span>
+              <select value={draft.sketch} onChange={(e) => upd({ sketch: e.target.value })}>
+                {!draft.sketch && <option value="">Pick a sketch</option>}
+                {sketchesBefore.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            </label>
+            <label className="fd-field">
+              <span>Path</span>
+              <select value={draft.path} onChange={(e) => upd({ path: e.target.value })}>
+                {!draft.path && <option value="">Pick a sketch or helix</option>}
+                {paths.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            </label>
+            <div className="fd-note">
+              The profile's closed regions follow the path. A path is a sketch whose lines, arcs and splines join end to end, or a helix.
+              Sketch the profile across the start of the path.
+            </div>
+          </>
+        );
+        break;
+      }
+      case 'split': {
+        const field = splitField;
+        const t = draft.tool;
+        const toolLabel = t.face ? `Face of ${partName(t.face.b)}` : t.planeRef ? (build.features.find((f) => f.id === t.planeRef)?.name ?? 'Missing plane') : t.plane ? PLANE_LABEL[t.plane] + ' plane' : null;
+        canOk = draft.targets.length > 0 && !!toolLabel;
+        body = (
+          <>
+            <button className={'fd-pick' + (field === 'targets' ? ' on' : '')} onClick={() => setSplitField('targets')}>
+              <span>Parts to split</span>
+              <span className="v">{draft.targets.length ? draft.targets.map(partName).join(', ') : field === 'targets' ? 'Click parts in the view' : 'None'}</span>
+            </button>
+            <button className={'fd-pick' + (field === 'tool' ? ' on' : '')} onClick={() => setSplitField('tool')}>
+              <span>Split with</span>
+              <span className="v">{toolLabel ?? (field === 'tool' ? 'Click a plane or flat face' : 'None')}</span>
+            </button>
+            <label className="fd-field">
+              <span>Keep</span>
+              <select value={draft.keep} onChange={(e) => upd({ keep: e.target.value as typeof draft.keep })}>
+                <option value="both">Both sides (two parts)</option>
+                <option value="front">Side the plane faces</option>
+                <option value="back">Opposite side</option>
+              </select>
+            </label>
+          </>
+        );
+        break;
+      }
+      case 'draft': {
+        const field = draftField;
+        canOk = draft.faces.length > 0;
+        body = (
+          <>
+            <button className={'fd-pick' + (field === 'faces' ? ' on' : '')} onClick={() => setDraftField('faces')}>
+              <span>Faces to taper</span>
+              <span className="v">{draft.faces.length ? `${draft.faces.length} face${draft.faces.length > 1 ? 's' : ''}` : 'Click the side faces in the view'}</span>
+            </button>
+            <NumberField label="Angle" unit="deg" min={0} value={draft.angle} onChange={(v) => upd({ angle: v })} />
+            <div className="fd-field">
+              <span>Keep size at</span>
+              {draft.neutral ? (
+                <span>
+                  Picked face <button className="link-btn" onClick={() => upd({ neutral: undefined })}>Clear</button>
+                </span>
+              ) : (
+                <Segmented value={draft.fixedAt} options={[['bottom', 'Bottom'], ['top', 'Top']]} onChange={(fixedAt) => upd({ fixedAt })} />
+              )}
+            </div>
+            <label className="fd-check"><input type="checkbox" checked={!!draft.outward} onChange={(e) => upd({ outward: e.target.checked })} /> Widen instead (lean outward)</label>
+            <button className={'fd-pick' + (field === 'neutral' ? ' on' : '')} onClick={() => setDraftField(field === 'neutral' ? 'faces' : 'neutral')}>
+              <span>Fixed face (optional)</span>
+              <span className="v">{draft.neutral ? 'Picked (amber)' : field === 'neutral' ? 'Click a flat face to keep its size' : 'Not needed for most parts'}</span>
+            </button>
+            <div className="fd-note">
+              The faces keep their size at the {draft.neutral ? 'picked face' : draft.fixedAt} and lean {draft.outward ? 'outward' : 'inward'} by the angle going away from it.
+              Blue lines show the result.
+            </div>
+          </>
+        );
+        break;
+      }
+      case 'helix': {
+        const circles = sketchesBefore.flatMap((s) =>
+          s.ents.filter((e) => e.t === 'circle' && !e.construction).map((e, i) => ({ value: s.id + '/' + e.id, label: `${s.name}: circle ${i + 1} (⌀ ${+(2 * (e.r ?? 0)).toFixed(2)})` })),
+        );
+        const r = draft.ref;
+        const circleValue = r.circle ? r.circle.sketch + '/' + r.circle.ent : '';
+        canOk = !!(r.circle || r.edge || r.face);
+        const height = Number(draft.height) || 0;
+        const turns = draft.mode === 'turns' ? draft.turns : height / (Number(draft.pitch) || 1);
+        body = (
+          <>
+            <label className="fd-field">
+              <span>Around</span>
+              <select
+                value={r.edge ? 'edge' : r.face ? 'face' : circleValue}
+                onChange={(e) => {
+                  const [sketch, ent] = e.target.value.split('/');
+                  if (ent) upd({ ref: { circle: { sketch, ent } } });
+                }}
+              >
+                {!canOk && <option value="">Click a circular edge or cylinder</option>}
+                {r.edge && <option value="edge">Circular edge of {partName(r.edge.b)}</option>}
+                {r.face && <option value="face">Cylinder face of {partName(r.face.b)}</option>}
+                {circles.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+              </select>
+            </label>
+            <Segmented value={draft.mode} options={[['pitch', 'Height + pitch'], ['turns', 'Height + turns']]} onChange={(mode) => upd({ mode })} />
+            {r.face && <label className="fd-check"><input type="checkbox" checked={!!draft.fitHeight} onChange={(e) => upd({ fitHeight: e.target.checked })} /> Full length of the face</label>}
+            {!(r.face && draft.fitHeight) && <NumberField label="Height" unit="mm" min={0} value={draft.height} onChange={(v) => upd({ height: v })} />}
+            {draft.mode === 'pitch' ? (
+              <NumberField label="Pitch" unit="mm" min={0} value={draft.pitch} onChange={(v) => upd({ pitch: v })} />
+            ) : (
+              <NumberField label="Turns" unit="" min={0} value={draft.turns} onChange={(v) => upd({ turns: v })} />
+            )}
+            <NumberField label="Start angle" unit="deg" value={draft.startAngle ?? 0} onChange={(v) => upd({ startAngle: v })} />
+            <label className="fd-check"><input type="checkbox" checked={!!draft.flip} onChange={(e) => upd({ flip: e.target.checked })} /> Opposite direction</label>
+            <label className="fd-check"><input type="checkbox" checked={!!draft.leftHand} onChange={(e) => upd({ leftHand: e.target.checked })} /> Left-handed (counter-clockwise)</label>
+            {!(r.face && draft.fitHeight) && isFinite(turns) && <div className="fd-note">{+turns.toFixed(2)} turns. Use it as a Sweep path for springs and threads.</div>}
+            {r.face && draft.fitHeight && <div className="fd-note">Use it as a Sweep path for springs and threads.</div>}
           </>
         );
         break;

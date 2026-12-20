@@ -19,7 +19,7 @@ import type { PlaneName, Viewer } from '../viewer/Viewer';
 import { COLORS } from '../viewer/Viewer';
 import { buildPartObject, faceGeometry, faceOfTriangle } from '../viewer/meshObject';
 import { DialogFrame, NumberField, Segmented, Toolbar, type ToolDef } from '../ui/Toolbar';
-import { Sketcher, entityLine, SKETCH_COLORS, type SketchTool } from './sketcher';
+import { Sketcher, entityLine, SKETCH_COLORS, type SketchStatus, type SketchTool } from './sketcher';
 import { FeatureList } from './FeatureList';
 import { PLANE_LABEL, frameKey, frameMatrix, frameViewDir, isPlanarFace, planeMatrix, sketchFrameOf, sketchPlaneLabel } from './geometry';
 
@@ -71,6 +71,8 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
   const [selPlane, setSelPlane] = useState<PlaneSel | null>(null);
   const [hoverPick, setHoverPick] = useState<PlaneSel | null>(null);
   const [fade, setFade] = useState(false);
+  const [showCons, setShowCons] = useState(true);
+  const [skStatus, setSkStatus] = useState<SketchStatus | null>(null);
   const [sketchUi, setSketchUi] = useState<{ tool: SketchTool; construction: boolean }>({ tool: 'line', construction: false });
   const [boolField, setBoolField] = useState<'targets' | 'tools'>('targets');
   const [planeVisible, setPlaneVisible] = useState<Record<PlaneName, boolean>>({ Top: true, Front: true, Right: true });
@@ -361,7 +363,9 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
       onChange: (ents, cons) => setDraft((d) => ({ ...(d as SketchFeature), ents, cons })),
       onHint,
       onToolChange: (tool, construction) => setSketchUi({ tool, construction }),
+      onStatus: setSkStatus,
     });
+    s.setShowConstraints(showConsRef.current);
     sketcher.current = s;
     if (import.meta.env.DEV) (window as unknown as { __sketcher?: Sketcher }).__sketcher = s; // for browser tests
     return () => {
@@ -371,6 +375,10 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sketchId, hasFrame, viewer]);
+
+  const showConsRef = useRef(showCons);
+  showConsRef.current = showCons;
+  useEffect(() => sketcher.current?.setShowConstraints(showCons), [showCons]);
 
   // follow the sketch plane (picked again, offset changed, face moved by an upstream edit) and look at it
   useEffect(() => {
@@ -871,6 +879,15 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
                 <span>
                   Sketching <b>{editing.draft.name}</b> on {sketchPlaneLabel(editing.draft, build.features, partName)}
                 </span>
+                {skStatus && (
+                  <span className={'sk-status' + (skStatus.dof === 0 ? ' ok' : '')} title="Blue geometry can still move; black is fully defined">
+                    {skStatus.dof === 0 ? 'Fully defined' : `Under defined (${skStatus.dof} free)`}
+                    {skStatus.selected > 0 && <span className="sel">{skStatus.selected} selected</span>}
+                  </span>
+                )}
+                <label className="sk-fade" title="Show or hide constraint icons">
+                  <input type="checkbox" checked={showCons} onChange={(e) => { setShowCons(e.target.checked); e.target.blur(); }} /> Constraints
+                </label>
                 <label className="sk-fade" title="Fade the parts behind the sketch">
                   <input type="checkbox" checked={fade} onChange={(e) => { setFade(e.target.checked); e.target.blur(); }} /> Dim parts
                 </label>

@@ -257,3 +257,9 @@ input, select { font: inherit; color: inherit; }
 .sk-con svg .f { fill: var(--rs-blue-700); }
 .sk-con:hover { border-color: var(--rs-primary); }
 .sk-con.on { border-color: #e0a100; background: #fff6dc; }
+.sk-box { position: absolute; z-index: 5; pointer-events: none; border: 1px solid var(--rs-primary); background: rgba(43,111,219,.08); }
+.sk-box.crossing { border-style: dashed; background: rgba(43,111,219,.04); }
+.sk-box[hidden] { display: none; }
+.sk-banner .sk-status { padding-left: 10px; border-left: 1px solid var(--rs-border); color: var(--rs-blue-700); }
+.sk-banner .sk-status.ok { color: #1b6b3a; font-weight: 600; }
+.sk-banner .sk-status .sel { color: #a86a00; margin-left: 8px; }

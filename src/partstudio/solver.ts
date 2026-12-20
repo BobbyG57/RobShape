@@ -204,3 +204,104 @@ export function rectLines(a: Vec2, b: Vec2, uid: () => string, construction?: bo
   });
   return { ents, cons };
 }
+
+/**
+ * How constrained a sketch is. Builds the Jacobian of every constraint and driving dimension
+ * (numerically) over all point coordinates and circle radii, then reads its null space:
+ * `dof` is how many independent ways the sketch can still move, and `free` holds the ids of entities
+ * that some of that motion moves. An entity not in `free` is fully defined (Onshape draws it black).
+ */
+export function analyzeDof(ents: SketchEntity[], cons: SketchConstraint[]): { dof: number; free: Set<string> } {
+  // variables
+  const vars: { e: SketchEntity; get: () => number; set: (v: number) => void }[] = [];
+  const index = new Map<string, number>(); // "id:k" -> first var index
+  for (const e of ents) {
+    if (e.t === 'line') {
+      (['p0', 'p1'] as const).forEach((k, i) => {
+        index.set(e.id + ':' + k, vars.length);
+        for (const j of [0, 1]) vars.push({ e, get: () => e.p![i][j], set: (v) => { e.p![i][j] = v; } });
+      });
+    } else if (e.t === 'circle') {
+      index.set(e.id + ':c', vars.length);
+      for (const j of [0, 1]) vars.push({ e, get: () => e.c![j], set: (v) => { e.c![j] = v; } });
+      index.set(e.id + ':r', vars.length);
+      vars.push({ e, get: () => e.r!, set: (v) => { e.r = v; } });
+    }
+  }
+  const n = vars.length;
+  if (!n) return { dof: 0, free: new Set() };
+  const byId = new Map(ents.map((e) => [e.id, e]));
+  const P = (r: PtRef): Vec2 | null => point(ents, r, [0, 0]);
+
+  const residuals = (): number[] => {
+    const out: number[] = [];
+    for (const c of cons) {
+      if (c.t === 'coincident') {
+        const a = P(c.a), b = P(c.b);
+        if (a && b) out.push(a[0] - b[0], a[1] - b[1]);
+      } else if (c.t === 'h' || c.t === 'v') {
+        const l = byId.get(c.e);
+        if (l?.t === 'line') out.push(c.t === 'h' ? l.p![1][1] - l.p![0][1] : l.p![1][0] - l.p![0][0]);
+      } else if (c.t === 'midpoint') {
+        const p = P(c.a), l = byId.get(c.e);
+        if (p && l?.t === 'line') out.push(p[0] - (l.p![0][0] + l.p![1][0]) / 2, p[1] - (l.p![0][1] + l.p![1][1]) / 2);
+      } else if (c.t === 'onCurve') {
+        const p = P(c.a), e = byId.get(c.e);
+        if (!p || !e) continue;
+        if (e.t === 'line') {
+          const [a, b] = e.p!, dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1;
+          out.push((dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / L);
+        } else if (e.t === 'circle') out.push(Math.hypot(p[0] - e.c![0], p[1] - e.c![1]) - e.r!);
+      }
+    }
+    for (const e of ents) {
+      if (e.t === 'line' && e.d! > 0) {
+        const [a, b] = e.p!;
+        out.push(e.dMode === 'h' ? Math.abs(b[0] - a[0]) : e.dMode === 'v' ? Math.abs(b[1] - a[1]) : Math.hypot(b[0] - a[0], b[1] - a[1]));
+      }
+      if (e.t === 'circle' && e.dd! > 0) out.push(e.r!);
+    }
+    return out;
+  };
+
+  // numeric Jacobian, rows = equations
+  const h = 1e-6;
+  const f0 = residuals();
+  const m = f0.length;
+  const J: number[][] = Array.from({ length: m }, () => new Array(n).fill(0));
+  for (let j = 0; j < n; j++) {
+    const v = vars[j], x = v.get();
+    v.set(x + h);
+    const f1 = residuals();
+    v.set(x);
+    for (let i = 0; i < m; i++) J[i][j] = (f1[i] - f0[i]) / h;
+  }
+
+  // reduced row echelon form with partial pivoting
+  const pivots: number[] = [];
+  let row = 0;
+  for (let col = 0; col < n && row < m; col++) {
+    let best = row;
+    for (let i = row + 1; i < m; i++) if (Math.abs(J[i][col]) > Math.abs(J[best][col])) best = i;
+    if (Math.abs(J[best][col]) < 1e-7) continue;
+    [J[row], J[best]] = [J[best], J[row]];
+    const pv = J[row][col];
+    for (let k = col; k < n; k++) J[row][k] /= pv;
+    for (let i = 0; i < m; i++) {
+      if (i === row || Math.abs(J[i][col]) < 1e-14) continue;
+      const f = J[i][col];
+      for (let k = col; k < n; k++) J[i][k] -= f * J[row][k];
+    }
+    pivots.push(col);
+    row++;
+  }
+  const isPivot = new Set(pivots);
+  const free = new Set<string>();
+  for (let fc = 0; fc < n; fc++) {
+    if (isPivot.has(fc)) continue;
+    // null-space vector for this free column: x[fc] = 1, x[pivot_i] = -J[i][fc]
+    free.add(vars[fc].e.id);
+    pivots.forEach((pc, i) => { if (Math.abs(J[i][fc]) > 1e-7) free.add(vars[pc].e.id); });
+  }
+  return { dof: n - pivots.length, free };
+}

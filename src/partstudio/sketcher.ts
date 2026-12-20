@@ -9,11 +9,11 @@ import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import type { PtRef, SketchConstraint, SketchEntity, Vec2 } from '../model/document';
 import type { Viewer } from '../viewer/Viewer';
-import { ORIGIN, coincidentGroup, point, pruneConstraints, rectLines, refKey, sameRef, solve, upgradeSketch } from './solver';
+import { ORIGIN, analyzeDof, coincidentGroup, point, pruneConstraints, rectLines, refKey, sameRef, solve, upgradeSketch } from './solver';
 
 export type SketchTool = 'select' | 'line' | 'rect' | 'circle' | 'dim';
 
-export const SKETCH_COLORS = { sketch: 0x2b6fdb, construction: 0x7a8594, hover: 0x9dbdf3, select: 0xe0a100, node: 0x1b2a3d, plane: 0x2b6fdb, dim: 0x26364a };
+export const SKETCH_COLORS = { sketch: 0x2b6fdb, construction: 0x7a8594, hover: 0x9dbdf3, select: 0xe0a100, node: 0x1b2a3d, plane: 0x2b6fdb, dim: 0x26364a, defined: 0x111a26, selectLine: 0xc77d00 };
 
 /** Sketch line weights in screen pixels (WebGL's own lines are always 1 px, so these are Line2 "fat" lines). */
 export const SKETCH_WEIGHT = { line: 2.25, construction: 1.5, preview: 1.75, faint: 1.5 };
@@ -87,7 +87,8 @@ interface Inference { p: Vec2; snap?: Snap; axis?: 'h' | 'v'; guides: [Vec2, Vec
 type Drag =
   | { kind: 'pt'; r: PtRef; group: Set<string>; moved: boolean; inf?: Inference }
   | { kind: 'line'; e: SketchEntity; at: Vec2; orig: [Vec2, Vec2]; moved: boolean }
-  | { kind: 'rim'; e: SketchEntity; moved: boolean };
+  | { kind: 'rim'; e: SketchEntity; moved: boolean }
+  | { kind: 'box'; from: Vec2; client: [number, number]; to: Vec2; moved: boolean; additive: boolean; crossing?: boolean };
 
 function segDist(p: Vec2, a: Vec2, b: Vec2) {
   return dist(p, segFoot(p, a, b, true));
@@ -124,6 +125,13 @@ export interface SketcherCallbacks {
   onChange(ents: SketchEntity[], cons: SketchConstraint[], final: boolean): void;
   onHint(text: string): void;
   onToolChange(tool: SketchTool, construction: boolean): void;
+  /** Constraint status and selection, for the sketch banner. dof = 0 means fully defined. */
+  onStatus?(s: SketchStatus): void;
+}
+
+export interface SketchStatus {
+  dof: number;
+  selected: number;
 }
 
 export class Sketcher {
@@ -137,6 +145,9 @@ export class Sketcher {
   private inference: Inference | null = null;
   private drawState: { from: Vec2; start: Vec2; startInf: Inference; chainRef?: PtRef; chainStart?: PtRef } | null = null;
   private drag: Drag | null = null;
+  private dof: { dof: number; free: Set<string> } = { dof: 0, free: new Set() };
+  private showConstraints = true;
+  private boxEl: HTMLDivElement;
   private hover: string | null = null;
   private hoverVertex: string | null = null;
   private selected = new Set<string>();
@@ -169,6 +180,10 @@ export class Sketcher {
     this.inferEl.className = 'sk-infer';
     this.inferEl.hidden = true;
     host.appendChild(this.inferEl);
+    this.boxEl = document.createElement('div');
+    this.boxEl.className = 'sk-box';
+    this.boxEl.hidden = true;
+    host.appendChild(this.boxEl);
     viewer.frameListeners.add(this.frame);
 
     viewer.interaction = {
@@ -181,6 +196,7 @@ export class Sketcher {
     };
     window.addEventListener('keydown', this.onKey);
     this.buildPlane();
+    this.analyze();
     this.setTool('line');
     if (up.changed) this.cb.onChange(structuredClone(this.ents), structuredClone(this.cons), true);
   }
@@ -195,6 +211,7 @@ export class Sketcher {
     this.layer.remove();
     this.live.remove();
     this.inferEl.remove();
+    this.boxEl.remove();
     this.dimEditor?.remove();
     this.viewer.setCursor('');
   }
@@ -248,6 +265,20 @@ export class Sketcher {
     this.changed(true);
   }
 
+  setShowConstraints(on: boolean) {
+    this.showConstraints = on;
+    this.render();
+  }
+
+  private analyze() {
+    this.dof = analyzeDof(structuredClone(this.ents), this.cons);
+    this.status();
+  }
+
+  private status() {
+    this.cb.onStatus?.({ dof: this.dof.dof, selected: this.ents.filter((e) => this.selected.has(e.id)).length });
+  }
+
   deleteSelected() {
     if (!this.selected.size) return;
     this.ents = this.ents.filter((e) => !this.selected.has(e.id));
@@ -264,7 +295,7 @@ export class Sketcher {
     if (k === 'escape') {
       if (this.drawState) { this.drawState = null; this.preview = null; this.inference = null; this.live.hidden = true; this.inferEl.hidden = true; this.hint(); this.render(); }
       else if (this.tool !== 'select') this.setTool('select');
-      else { this.selected.clear(); this.render(); }
+      else { this.selected.clear(); this.render(); this.status(); }
     } else if (k === 'l') this.setTool('line');
     else if (k === 'g' || k === 'r') this.setTool('rect');
     else if (k === 'c') this.setTool('circle');
@@ -402,9 +433,10 @@ export class Sketcher {
         else this.selected.add(e.id);
         if (e.t === 'line') this.drag = { kind: 'line', e, at: raw, orig: [[...e.p![0]], [...e.p![1]]], moved: false };
         if (e.t === 'circle') this.drag = { kind: 'rim', e, moved: false };
-      }
+      } else this.drag = { kind: 'box', from: raw, to: raw, client: [ev.clientX, ev.clientY], moved: false, additive: ev.shiftKey };
       this.render();
-      return !!e;
+      this.status();
+      return true;
     }
     if (this.tool === 'dim') {
       const e = this.pickEntity(raw);
@@ -462,6 +494,18 @@ export class Sketcher {
     const raw = this.local(ev);
     if (!raw) return;
     const d = this.drag;
+    if (d?.kind === 'box') {
+      d.to = raw;
+      d.moved = d.moved || Math.hypot(ev.clientX - d.client[0], ev.clientY - d.client[1]) > 4;
+      if (!d.moved) return;
+      const r = this.viewer.renderer.domElement.getBoundingClientRect();
+      const x0 = Math.min(d.client[0], ev.clientX) - r.left, y0 = Math.min(d.client[1], ev.clientY) - r.top;
+      this.boxEl.hidden = false;
+      d.crossing = ev.clientX < d.client[0];
+      this.boxEl.classList.toggle('crossing', d.crossing);
+      Object.assign(this.boxEl.style, { left: x0 + 'px', top: y0 + 'px', width: Math.abs(ev.clientX - d.client[0]) + 'px', height: Math.abs(ev.clientY - d.client[1]) + 'px' });
+      return;
+    }
     if (d) {
       if (d.kind === 'pt') {
         const owners = new Set([...d.group].map((k) => k.split(':')[0]));
@@ -516,6 +560,28 @@ export class Sketcher {
     this.drag = null;
     this.inference = null;
     this.inferEl.hidden = true;
+    if (d.kind === 'box') {
+      this.boxEl.hidden = true;
+      if (!d.moved) return;
+      // left to right: entities fully inside; right to left: anything the box touches (as in Onshape)
+      const crossing = !!d.crossing;
+      const minX = Math.min(d.from[0], d.to[0]), maxX = Math.max(d.from[0], d.to[0]);
+      const minY = Math.min(d.from[1], d.to[1]), maxY = Math.max(d.from[1], d.to[1]);
+      const inside = (p: Vec2) => p[0] >= minX && p[0] <= maxX && p[1] >= minY && p[1] <= maxY;
+      const sample = (e: SketchEntity) => {
+        const pts = entityPoints(e), out: Vec2[] = [];
+        for (let i = 0; i < pts.length - 1; i++) for (let k = 0; k <= 8; k++) out.push([pts[i][0] + ((pts[i + 1][0] - pts[i][0]) * k) / 8, pts[i][1] + ((pts[i + 1][1] - pts[i][1]) * k) / 8]);
+        return out;
+      };
+      if (!d.additive) this.selected.clear();
+      for (const e of this.ents) {
+        const pts = sample(e);
+        if (crossing ? pts.some(inside) : pts.every(inside)) this.selected.add(e.id);
+      }
+      this.render();
+      this.status();
+      return;
+    }
     if (!d.moved) return;
     if (d.kind === 'pt' && d.inf?.snap) {
       this.addSnap(d.r, d.inf);
@@ -562,6 +628,7 @@ export class Sketcher {
   }
 
   private changed(final: boolean) {
+    if (final) this.analyze();
     this.render();
     this.cb.onChange(structuredClone(this.ents), structuredClone(this.cons), final);
   }
@@ -602,8 +669,18 @@ export class Sketcher {
   render() {
     this.disposeGroup(this.group);
     for (const e of this.ents) {
-      const color = this.selected.has(e.id) ? SKETCH_COLORS.select : this.hover === e.id ? SKETCH_COLORS.hover : e.construction ? SKETCH_COLORS.construction : SKETCH_COLORS.sketch;
-      this.group.add(entityLine(e, color));
+      // Onshape's rule: blue while an entity can still move, black once constraints and dimensions fix it
+      const defined = !this.dof.free.has(e.id);
+      const base = defined ? SKETCH_COLORS.defined : e.construction ? SKETCH_COLORS.construction : SKETCH_COLORS.sketch;
+      const sel = this.selected.has(e.id), hov = this.hover === e.id;
+      if (sel || hov) {
+        // a soft wide halo under the line makes selection and preselection easy to see
+        const halo = entityLine({ ...e, construction: undefined }, sel ? SKETCH_COLORS.select : SKETCH_COLORS.hover, false, sel ? 8 : 6);
+        (halo.material as LineMaterial).opacity = sel ? 0.45 : 0.5;
+        halo.renderOrder = 4;
+        this.group.add(halo);
+      }
+      this.group.add(entityLine(e, sel ? SKETCH_COLORS.selectLine : base));
     }
     if (this.preview) this.group.add(entityLine(this.preview, SKETCH_COLORS.sketch, false, SKETCH_WEIGHT.preview));
     this.drawDimensions();
@@ -792,9 +869,9 @@ export class Sketcher {
       this.layer.appendChild(b);
       this.labels.push({ el: b, at: g.text, dx: 0, dy: 0 });
     }
-    // constraint glyphs (coincident points show as shared nodes instead)
+    // constraint glyphs (coincident points show as shared nodes instead); can be hidden from the banner
     const stack = new Map<string, number>();
-    for (const c of this.cons) {
+    for (const c of this.showConstraints ? this.cons : []) {
       if (c.t === 'coincident') continue;
       let at: Vec2 | null = null, dx = 0, dy = 0;
       if (c.t === 'h' || c.t === 'v') {

@@ -75,7 +75,12 @@ export function TabBar({ tabs, activeId, onActivate, onAdd, onRename, onDelete, 
           </div>
         )}
       </div>
-      <div className="tabs" role="tablist">
+      <div
+        className="tabs"
+        role="tablist"
+        // many tabs scroll sideways; a mouse wheel scrolls them too
+        onWheel={(e) => { if (!e.deltaX) e.currentTarget.scrollLeft += e.deltaY; }}
+      >
         {tabs.map((t, i) => (
           <div
             key={t.id}

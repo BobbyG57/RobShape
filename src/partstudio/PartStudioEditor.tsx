@@ -22,10 +22,12 @@ import type { PlaneName, Viewer } from '../viewer/Viewer';
 import { COLORS } from '../viewer/Viewer';
 import { buildPartObject, faceGeometry, faceOfTriangle } from '../viewer/meshObject';
 import { DialogFrame, NumberField, Segmented, Toolbar, type ToolDef } from '../ui/Toolbar';
+import { ContextMenu, useContextMenu, type MenuItem } from '../ui/ContextMenu';
+import { icons } from '../components/icons';
 import { Sketcher, entityLine, SKETCH_COLORS, type SketchStatus, type SketchTool } from './sketcher';
 import { FeatureList } from './FeatureList';
 import { applyProjections } from './linked';
-import { PLANE_LABEL, frameKey, frameMatrix, frameViewDir, isPlanarFace, planeMatrix, sketchFrameOf, sketchPlaneLabel } from './geometry';
+import { PLANE_LABEL, faceFrameOf, frameKey, frameMatrix, frameViewDir, isPlanarFace, planeFrame, planeMatrix, sketchFrameOf, sketchPlaneLabel } from './geometry';
 
 export const FEATURE_LABEL: Record<FeatureType, string> = {
   sketch: 'Sketch',
@@ -64,6 +66,14 @@ interface PlaneSel {
   planeRef?: string;
   face?: FaceRef;
 }
+/** What a context menu hands to a new feature: the face, edge, plane or parts that were right-clicked. */
+interface StartSeed {
+  plane?: PlaneSel;
+  faces?: FaceRef[];
+  edges?: EdgeRef[];
+  helix?: { edge?: EdgeRef; face?: FaceRef };
+  parts?: string[];
+}
 const selKey = (s: PlaneSel | null) => (s ? `${s.plane ?? ''}|${s.planeRef ?? ''}|${s.face ? s.face.b + ':' + s.face.f : ''}` : '');
 
 interface Props {
@@ -86,11 +96,13 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
   const [result, setResult] = useState<RebuildResult | null>(null);
   const [building, setBuilding] = useState(true);
   const [selParts, setSelParts] = useState<string[]>([]);
-  const exportStep = useCallback(async () => {
-    const names = (result?.bodies ?? []).filter((b) => selParts.includes(b.id)).map((b) => b.name);
+  /** Download a STEP of the given parts (default: the selected parts, or all when none are selected). */
+  const exportStep = useCallback(async (ids?: string[]) => {
+    const pick = ids ?? selParts;
+    const names = (result?.bodies ?? []).filter((b) => pick.includes(b.id)).map((b) => b.name);
     setExporting(true);
     try {
-      const bytes = await kernel.exportStep(ps.features, endIndex(ps), selParts);
+      const bytes = await kernel.exportStep(ps.features, endIndex(ps), pick);
       const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'model/step' }));
       const a = document.createElement('a');
       a.href = url;
@@ -445,8 +457,10 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
   // ---------- starting, accepting, cancelling ----------
   const hasBody = (result?.bodies.length ?? 0) > 0;
   const start = useCallback(
-    (type: FeatureType) => {
+    (type: FeatureType, seed?: StartSeed) => {
       if (editingRef.current) return;
+      const target = seed?.plane ?? selPlane;
+      const parts = seed?.parts ?? selParts;
       const index = end;
       const before = ps.features.slice(0, index);
       const sketches = before.filter((f): f is SketchFeature => f.type === 'sketch' && !f.suppressed);
@@ -458,8 +472,8 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       switch (type) {
         case 'sketch':
           // like Onshape: a sketch starts by picking its plane or face, unless one is already selected
-          pickPlane = !selPlane;
-          draft = { ...base, type, plane: selPlane?.plane ?? 'XY', offset: 0, planeRef: selPlane?.planeRef, face: selPlane?.face, ents: [], cons: [] };
+          pickPlane = !target;
+          draft = { ...base, type, plane: target?.plane ?? 'XY', offset: 0, planeRef: target?.planeRef, face: target?.face, ents: [], cons: [] };
           break;
         case 'extrude':
           draft = { ...base, type, sketch: lastSketch, depth: 20, op, flip: false, symmetric: false };
@@ -468,23 +482,23 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
           draft = { ...base, type, sketch: lastSketch, axis: 'y', angle: 360, op };
           break;
         case 'fillet':
-          draft = { ...base, type, radius: 2, edges: [] };
+          draft = { ...base, type, radius: 2, edges: seed?.edges ?? [] };
           break;
         case 'chamfer':
-          draft = { ...base, type, radius: 1, edges: [] };
+          draft = { ...base, type, radius: 1, edges: seed?.edges ?? [] };
           break;
         case 'shell':
-          draft = { ...base, type, thickness: 2, faces: [] };
+          draft = { ...base, type, thickness: 2, faces: seed?.faces ?? [] };
           break;
         case 'moveFace':
-          draft = { ...base, type, mode: 'offset', distance: 1, dir: 'normal', faces: [] };
+          draft = { ...base, type, mode: 'offset', distance: 1, dir: 'normal', faces: seed?.faces ?? [] };
           break;
         case 'boolean':
-          draft = { ...base, type, op: 'union', targets: selParts.slice(0, 1), tools: selParts.slice(1) };
-          setBoolField(selParts.length ? 'tools' : 'targets');
+          draft = { ...base, type, op: 'union', targets: parts.slice(0, 1), tools: parts.slice(1) };
+          setBoolField(parts.length ? 'tools' : 'targets');
           break;
         case 'plane':
-          draft = { ...base, type, base: selPlane?.plane && !selPlane.planeRef ? selPlane.plane : 'XY', offset: 20 };
+          draft = { ...base, type, base: target?.plane && !target.planeRef ? target.plane : 'XY', offset: 20 };
           break;
         case 'sweep': {
           // profile = the sketch before last, path = the last sketch or helix (draw the path last, like Onshape users do)
@@ -496,19 +510,19 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
         }
         case 'split': {
           // selected parts (or the only part) are cut; a preselected plane, or a face of another part, cuts them
-          const targets = selParts.length ? [...selParts] : result?.bodies.length === 1 ? [result.bodies[0].id] : [];
-          const tool = selPlane && !(selPlane.face && targets.includes(selPlane.face.b)) ? { ...selPlane } : {};
+          const targets = parts.length ? [...parts] : result?.bodies.length === 1 ? [result.bodies[0].id] : [];
+          const tool = target && !(target.face && targets.includes(target.face.b)) ? { ...target } : {};
           draft = { ...base, type, keep: 'both', targets, tool };
           setSplitField(targets.length ? 'tool' : 'targets');
           break;
         }
         case 'draft':
-          draft = { ...base, type, faces: [], angle: 3, fixedAt: 'bottom' };
+          draft = { ...base, type, faces: seed?.faces ?? [], angle: 3, fixedAt: 'bottom' };
           setDraftField('faces');
           break;
         case 'helix': {
           const circle = [...sketches].reverse().flatMap((s) => s.ents.filter((e) => e.t === 'circle').map((e) => ({ sketch: s.id, ent: e.id })))[0];
-          draft = { ...base, type, ref: circle ? { circle } : {}, mode: 'pitch', height: 20, pitch: 5, turns: 4, fitHeight: true, startAngle: 0 };
+          draft = { ...base, type, ref: seed?.helix ?? (circle ? { circle } : {}), mode: 'pitch', height: 20, pitch: 5, turns: 4, fitHeight: true, startAngle: 0 };
           break;
         }
         default:
@@ -622,6 +636,12 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
 
   // ---------- model-mode picking ----------
   const draftType = editing?.draft.type ?? null;
+  /** the pickers of the current mode, for the right-click menu */
+  const pickers = useRef<{
+    pickEdge: (e: PointerEvent) => THREE.LineSegments | null;
+    pickFace: (e: PointerEvent, kinds?: string[]) => FaceRef | null;
+    pickAnyPlane: (e: PointerEvent) => { plane: PlaneId; planeRef?: string } | null;
+  } | null>(null);
   useEffect(() => {
     if (draftType === 'sketch' && !pickingPlane) return;
     let hoverEdge: THREE.LineSegments | null = null;
@@ -719,6 +739,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       const part = objects.find((o) => o.id === ref.b)?.part;
       return isPlanarFace(part, ref.f) ? { face: ref } : null;
     };
+    pickers.current = { pickEdge, pickFace, pickAnyPlane };
     let lastHover = '';
     const setHoverTarget = (t: PlaneSel | null) => {
       const k = selKey(t);
@@ -1311,6 +1332,221 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     );
   }
 
+  // ---------- right-click menus (Onshape style) ----------
+  const ctx = useContextMenu();
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const allPartIds = (result?.bodies ?? []).map((b) => b.id);
+  const hiddenSet = new Set(ps.hiddenParts ?? []);
+  const setHiddenList = (hidden: string[]) => commit((p) => ({ ...p, hiddenParts: hidden.length ? hidden : undefined }));
+  const viewItems = (): MenuItem[] => [
+    { label: 'Zoom to fit', icon: icons.fit, hint: 'F', onSelect: () => viewer.fit() },
+    { label: 'Isometric', icon: icons.home, hint: '7', onSelect: () => viewer.setView('iso') },
+  ];
+  /** Part commands, shared by the view and the Parts list. ids = the parts acted on. */
+  const partItems = (ids: string[]): MenuItem[] => {
+    const others = allPartIds.filter((id) => !ids.includes(id));
+    const allHidden = ids.every((id) => hiddenSet.has(id));
+    return [
+      allHidden
+        ? { label: 'Show', icon: icons.eye, onSelect: () => setPartsHidden(ids, false) }
+        : { label: 'Hide', icon: icons.eyeOff, onSelect: () => setPartsHidden(ids, true) },
+      others.length > 0 && { label: 'Hide other parts', icon: icons.hideOther, onSelect: () => setHiddenList([...new Set([...(ps.hiddenParts ?? []).filter((id) => !ids.includes(id)), ...others])]) },
+      others.length > 0 && { label: 'Isolate', icon: icons.isolate, onSelect: () => { setHiddenList(others); setSelParts(ids); } },
+      hiddenSet.size > 0 && { label: 'Show all parts', icon: icons.eye, onSelect: () => setPartsHidden('all', false) },
+      'sep',
+      ids.length > 1 && { label: 'Boolean (union)', icon: icons.boolean, onSelect: () => start('boolean', { parts: ids }) },
+      { label: 'Split…', icon: icons.split, onSelect: () => start('split', { parts: ids, plane: undefined }) },
+      'sep',
+      { label: 'Zoom to selection', icon: icons.zoomSel, onSelect: () => viewer.fitTo(ids) },
+      { label: ids.length > 1 ? `Export ${ids.length} parts as STEP` : 'Export as STEP', icon: icons.download, disabled: exporting, onSelect: () => exportStep(ids) },
+    ];
+  };
+  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  /** Plane (default or Plane feature) commands. */
+  const planeItems = (t: { plane: PlaneId; planeRef?: string }): MenuItem[] => {
+    const pf = t.planeRef ? ps.features.find((f) => f.id === t.planeRef) : undefined;
+    const fr = pf?.type === 'plane' ? planeFrame(pf.base, pf.offset) : planeFrame(t.plane);
+    const name = PLANE_LABEL[t.plane] as PlaneName;
+    return [
+      { label: 'New sketch', icon: icons.sketch, hint: 'Shift+S', onSelect: () => start('sketch', { plane: t }) },
+      !t.planeRef && { label: 'Offset plane', icon: icons.plane, onSelect: () => start('plane', { plane: t }) },
+      { label: 'View normal to', icon: icons.viewNormal, onSelect: () => viewer.animateTo(frameViewDir(fr), false) },
+      'sep',
+      pf && { label: 'Edit plane', icon: icons.edit, onSelect: () => edit(pf.id) },
+      !t.planeRef && { label: planeVisible[name] ? 'Hide plane' : 'Show plane', icon: planeVisible[name] ? icons.eyeOff : icons.eye, onSelect: () => setPlaneVisible((v) => ({ ...v, [name]: !v[name] })) },
+    ];
+  };
+  const sketchMenu = (e: PointerEvent) => {
+    const s = sketcher.current;
+    if (!s) return;
+    const sel = s.contextPick(e);
+    const n = sel.ents + sel.pts;
+    const CON: Record<string, [string, keyof typeof icons, string]> = {
+      coincident: ['Coincident', 'coincident', 'I'],
+      equal: ['Equal', 'equal', 'E'],
+      h: ['Horizontal', 'horizontal', 'H'],
+      v: ['Vertical', 'vertical', 'V'],
+      midpoint: ['Midpoint', 'midpoint', 'Shift+M'],
+      tangent: ['Tangent', 'tangent', 'T'],
+    };
+    const fr = skFrameRef.current;
+    const tool = (t: SketchTool, label: string, icon: keyof typeof icons, hint?: string): MenuItem => ({ label, icon: icons[icon], hint, checked: sketchUi.tool === t, onSelect: () => s.setTool(t) });
+    ctx.open(
+      e,
+      n > 0
+        ? [
+            ...sel.constraints.map((k): MenuItem => ({ label: CON[k][0], icon: icons[CON[k][1]], hint: CON[k][2], onSelect: () => s.constrain(k) })),
+            'sep',
+            sel.ents > 0 && { label: s.selectionIsConstruction ? 'Make regular geometry' : 'Make construction', icon: icons.construction, hint: 'Q', onSelect: () => s.toggleConstruction() },
+            sel.ents > 0 && { label: 'Dimension', icon: icons.dimension, hint: 'D', onSelect: () => s.setTool('dim') },
+            sel.ents > 0 && { label: 'Offset…', icon: icons.offset, hint: 'O', onSelect: () => s.offsetSelected(e) },
+            sel.ents > 0 && { label: 'Linear pattern…', icon: icons.linearPattern, onSelect: () => s.patternSelected(e) },
+            sel.ents > 0 && { label: 'Mirror', icon: icons.mirror, onSelect: () => s.setTool('mirror') },
+            'sep',
+            { label: 'Clear selection', icon: icons.select, hint: 'Esc', onSelect: () => s.clearSelection() },
+            sel.ents > 0 && { label: 'Delete', icon: icons.trash, hint: 'Del', danger: true, onSelect: () => s.deleteSelected() },
+          ]
+        : [
+            tool('select', 'Select', 'select', 'S'),
+            tool('line', 'Line', 'line', 'L'),
+            tool('rect', 'Rectangle', 'rect', 'G'),
+            tool('circle', 'Circle', 'circle', 'C'),
+            tool('arc', '3-point arc', 'arc', 'A'),
+            tool('dim', 'Dimension', 'dimension', 'D'),
+            { label: sketchUi.construction ? 'Construction mode off' : 'Construction mode', icon: icons.construction, hint: 'Q', checked: sketchUi.construction, onSelect: () => s.toggleConstruction() },
+            'sep',
+            fr && { label: 'View normal to sketch', icon: icons.viewNormal, onSelect: () => viewer.animateTo(frameViewDir(fr), false) },
+            { label: showCons ? 'Hide constraints' : 'Show constraints', icon: showCons ? icons.eyeOff : icons.eye, onSelect: () => setShowCons(!showCons) },
+            { label: 'Zoom to fit', icon: icons.fit, hint: 'F', onSelect: () => viewer.fit() },
+            'sep',
+            { label: 'Finish sketch', icon: icons.finish, hint: 'Enter', onSelect: accept },
+          ],
+      n > 0 ? `${n} selected` : 'Sketch',
+    );
+  };
+  const viewportMenu = (e: PointerEvent) => {
+    const ed = editingRef.current;
+    if (ed && ed.draft.type === 'sketch' && !ed.pickPlane) return sketchMenu(e);
+    if (ed) {
+      return ctx.open(e, [
+        !ed.pickPlane && { label: 'OK', icon: icons.check, hint: 'Enter', onSelect: accept },
+        { label: 'Cancel', icon: icons.cancel, hint: 'Esc', onSelect: cancel },
+        'sep',
+        ...viewItems(),
+      ], ed.draft.name);
+    }
+    const pk = pickers.current;
+    if (!pk) return;
+    const plane = pk.pickAnyPlane(e);
+    if (plane) {
+      setSelPlane(plane);
+      setSelParts([]);
+      const pf = plane.planeRef ? ps.features.find((f) => f.id === plane.planeRef) : undefined;
+      return ctx.open(e, planeItems(plane), pf?.name ?? `${PLANE_LABEL[plane.plane]} plane`);
+    }
+    const edge = pk.pickEdge(e);
+    const face = edge ? null : pk.pickFace(e);
+    const partId = (edge?.userData.bodyId as string | undefined) ?? face?.b ?? viewer.hitBody(e)?.bodyId;
+    if (!partId) {
+      return ctx.open(e, [
+        hiddenSet.size > 0 && { label: 'Show all parts', icon: icons.eye, onSelect: () => setPartsHidden('all', false) },
+        Object.values(planeVisible).some((v) => !v) && { label: 'Show all planes', icon: icons.plane, onSelect: () => setPlaneVisible({ Top: true, Front: true, Right: true }) },
+        'sep',
+        { label: 'New sketch', icon: icons.sketch, hint: 'Shift+S', onSelect: () => start('sketch') },
+        { label: 'Import STEP…', icon: icons.import, onSelect: () => stepInput.current?.click() },
+        'sep',
+        ...viewItems(),
+        (selParts.length > 0 || selPlane) && 'sep',
+        (selParts.length > 0 || selPlane) && { label: 'Clear selection', icon: icons.select, onSelect: () => { setSelParts([]); setSelPlane(null); } },
+      ]);
+    }
+    const ids = selParts.includes(partId) ? selParts : [partId];
+    setSelParts(ids);
+    const part = objects.find((o) => o.id === partId)?.part;
+    if (edge) {
+      setSelPlane(null);
+      const ref: EdgeRef = { b: partId, e: edge.userData.edgeIndex as number };
+      const smooth = !!part?.edgeSmooth?.[ref.e];
+      const circle = part?.edgeKinds?.[ref.e] === 'CIRCLE';
+      return ctx.open(e, [
+        { label: 'Fillet', icon: icons.fillet, hint: 'Shift+F', disabled: smooth, onSelect: () => start('fillet', { edges: [ref] }) },
+        { label: 'Chamfer', icon: icons.chamfer, disabled: smooth, onSelect: () => start('chamfer', { edges: [ref] }) },
+        circle && { label: 'Helix', icon: icons.helix, onSelect: () => start('helix', { helix: { edge: ref } }) },
+        'sep',
+        ...partItems(ids),
+      ], `Edge of ${part?.name ?? 'part'}${smooth ? ' (smooth)' : ''}`);
+    }
+    if (face) {
+      const kind = part?.faceKinds?.[face.f];
+      const planar = isPlanarFace(part, face.f);
+      const fr = planar ? faceFrameOf(part, face.f) : null;
+      setSelPlane(planar ? { face } : null);
+      return ctx.open(e, [
+        planar && { label: 'New sketch', icon: icons.sketch, hint: 'Shift+S', onSelect: () => start('sketch', { plane: { face } }) },
+        fr && { label: 'View normal to', icon: icons.viewNormal, onSelect: () => viewer.animateTo(frameViewDir(fr), false) },
+        'sep',
+        !!kind && MOVABLE.includes(kind) && { label: 'Move face', icon: icons.moveFace, onSelect: () => start('moveFace', { faces: [face] }) },
+        { label: 'Shell (remove this face)', icon: icons.shell, onSelect: () => start('shell', { faces: [face] }) },
+        (!kind || ['PLANE', 'CYLINDRE', 'CONE'].includes(kind)) && { label: 'Draft', icon: icons.draft, onSelect: () => start('draft', { faces: [face] }) },
+        kind === 'CYLINDRE' && { label: 'Helix', icon: icons.helix, onSelect: () => start('helix', { helix: { face } }) },
+        'sep',
+        ...partItems(ids),
+      ], `${planar ? 'Flat face' : kind === 'CYLINDRE' ? 'Round face' : 'Face'} of ${part?.name ?? 'part'}`);
+    }
+    setSelPlane(null);
+    ctx.open(e, partItems(ids), ids.length > 1 ? plural(ids.length, 'part') : part?.name);
+  };
+  const viewportMenuRef = useRef(viewportMenu);
+  viewportMenuRef.current = viewportMenu;
+  useEffect(() => {
+    viewer.onContextMenu = (e) => viewportMenuRef.current(e);
+    return () => {
+      viewer.onContextMenu = null;
+    };
+  }, [viewer]);
+
+  /** Feature list rows. */
+  const featureMenu = (e: { clientX: number; clientY: number }, fid: string) => {
+    if (editingRef.current) return;
+    const i = ps.features.findIndex((f) => f.id === fid);
+    const f = ps.features[i];
+    if (!f) return;
+    const used = f.type === 'sketch' && sketchUsed(ps.features, f.id);
+    const fr = f.type === 'sketch' ? sketchFrameOf(f, ps.features, result, result?.bodies) : f.type === 'plane' ? planeFrame(f.base, f.offset) : null;
+    const rolledBack = i >= end;
+    ctx.open(e, [
+      { label: 'Edit', icon: icons.edit, onSelect: () => edit(fid) },
+      { label: 'Rename', icon: icons.rename, onSelect: () => setRenaming(fid) },
+      'sep',
+      f.type === 'plane' && !f.suppressed && !rolledBack && { label: 'New sketch on plane', icon: icons.sketch, onSelect: () => start('sketch', { plane: { plane: f.base, planeRef: f.id } }) },
+      used && { label: f.type === 'sketch' && f.show ? 'Hide sketch' : 'Show sketch', icon: f.type === 'sketch' && f.show ? icons.eyeOff : icons.eye, onSelect: () => commit((p) => ({ ...p, features: p.features.map((x) => (x.id === fid && x.type === 'sketch' ? { ...x, show: !x.show } : x)) })) },
+      fr && { label: 'View normal to', icon: icons.viewNormal, onSelect: () => viewer.animateTo(frameViewDir(fr), false) },
+      { label: f.suppressed ? 'Unsuppress' : 'Suppress', icon: icons.suppress, onSelect: () => commit((p) => ({ ...p, features: p.features.map((x) => (x.id === fid ? { ...x, suppressed: !x.suppressed } : x)) })) },
+      'sep',
+      { label: 'Roll to here', icon: icons.rollback, disabled: i + 1 === end, onSelect: () => commit((p) => ({ ...p, rollback: i + 1 >= p.features.length ? null : i + 1 })) },
+      { label: 'Roll to before', icon: icons.rollback, disabled: i === end, onSelect: () => commit((p) => ({ ...p, rollback: i })) },
+      end < ps.features.length && { label: 'Roll to end', icon: icons.rollback, onSelect: () => commit((p) => ({ ...p, rollback: null })) },
+      'sep',
+      { label: 'Delete', icon: icons.trash, danger: true, onSelect: () => deleteFeature(fid) },
+    ], f.name);
+  };
+  const deleteFeature = (fid: string) =>
+    commit((p) => {
+      const idx = p.features.findIndex((f) => f.id === fid);
+      const rollback = p.rollback != null && idx < p.rollback ? p.rollback - 1 : p.rollback;
+      return { ...p, features: p.features.filter((f) => f.id !== fid), rollback };
+    });
+  const partListMenu = (e: { clientX: number; clientY: number }, id: string) => {
+    if (editingRef.current) return;
+    const ids = selParts.includes(id) ? selParts : [id];
+    setSelParts(ids);
+    ctx.open(e, partItems(ids), ids.length > 1 ? plural(ids.length, 'part') : partName(id));
+  };
+  const planeListMenu = (e: { clientX: number; clientY: number }, pl: PlaneName) => {
+    if (editingRef.current) return;
+    ctx.open(e, planeItems({ plane: PLANE_OF_NAME[pl] }), `${pl} plane`);
+  };
+
   // ---------- feature list ----------
   const panel = panelEl
     ? createPortal(
@@ -1337,13 +1573,15 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
             onToggleShow={(fid) =>
               commit((p) => ({ ...p, features: p.features.map((f) => (f.id === fid && f.type === 'sketch' ? { ...f, show: !f.show } : f)) }))
             }
-            onDelete={(fid) =>
-              commit((p) => {
-                const idx = p.features.findIndex((f) => f.id === fid);
-                const rollback = p.rollback != null && idx < p.rollback ? p.rollback - 1 : p.rollback;
-                return { ...p, features: p.features.filter((f) => f.id !== fid), rollback };
-              })
-            }
+            onDelete={deleteFeature}
+            onFeatureMenu={featureMenu}
+            onPartMenu={partListMenu}
+            onPlaneMenu={planeListMenu}
+            renamingId={renaming}
+            onRename={(fid, name) => {
+              setRenaming(null);
+              if (name) commit((p) => ({ ...p, features: p.features.map((f) => (f.id === fid ? { ...f, name } : f)) }));
+            }}
             onRollback={(i) => commit((p) => ({ ...p, rollback: i >= p.features.length ? null : i }))}
           />
           {dialog}
@@ -1389,6 +1627,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       <Toolbar groups={isSketching ? sketchTools : modelTools} target={toolbarEl} compact={isSketching} />
       {panel}
       {banner}
+      <ContextMenu menu={ctx.menu} onClose={ctx.close} />
       <input
         ref={stepInput}
         type="file"

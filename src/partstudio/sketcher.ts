@@ -376,6 +376,56 @@ export class Sketcher {
     this.cb.onStatus?.({ dof: this.dof.dof, selected: this.ents.filter((e) => this.selected.has(e.id)).length + this.selPts.size, sides: this.sides });
   }
 
+  /**
+   * Right click (Onshape): ends a half-drawn shape, selects what is under the pointer unless it is already
+   * selected (so a right click on a selection keeps it), and says what the context menu can offer.
+   */
+  contextPick(ev: { clientX: number; clientY: number }): { ents: number; pts: number; constraints: ops.ConstraintKind[] } {
+    if (this.tool === 'spline' && this.drawState) this.finishSpline();
+    else if (this.drawState || this.dimFirst) {
+      this.drawState = null;
+      this.dimFirst = null;
+      this.preview = null; this.previewPoly = null; this.inference = null;
+      this.live.hidden = true; this.inferEl.hidden = true;
+      this.hint();
+    }
+    const raw = this.local(ev);
+    if (raw) {
+      const v = this.pickVertex(raw);
+      const e = v ? null : this.pickEntity(raw);
+      if (v && !this.selPts.has(refKey(v.r))) {
+        this.selected.clear();
+        this.selPts.clear();
+        this.selPts.add(refKey(v.r));
+      } else if (e && !this.selected.has(e.id)) {
+        this.selected.clear();
+        this.selPts.clear();
+        this.selected.add(e.id);
+      }
+    }
+    this.render();
+    this.status();
+    const ids = [...this.selected].filter((id) => this.ents.some((e) => e.id === id));
+    const kinds: ops.ConstraintKind[] = ['coincident', 'equal', 'h', 'v', 'midpoint', 'tangent'];
+    return {
+      ents: ids.length,
+      pts: this.selPts.size,
+      constraints: kinds.filter((k) => { const c = ops.constraintFor(k, this.ents, ids, this.selectedPts(), this.cons); return !!c && c.length > 0; }),
+    };
+  }
+
+  /** Construction flag of the first selected entity (for the menu's wording). */
+  get selectionIsConstruction() {
+    return !!this.selectedEnts()[0]?.construction;
+  }
+
+  clearSelection() {
+    this.selected.clear();
+    this.selPts.clear();
+    this.render();
+    this.status();
+  }
+
   deleteSelected() {
     if (!this.selected.size) return;
     this.ents = this.ents.filter((e) => !this.selected.has(e.id));

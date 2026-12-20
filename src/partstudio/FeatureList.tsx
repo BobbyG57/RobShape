@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { icons } from '../components/icons';
 import type { FeatureStatus } from '../kernel/types';
 import { endIndex, sketchUsed, type PartStudio } from '../model/document';
@@ -26,7 +26,21 @@ interface Props {
   onDelete: (featureId: string) => void;
   /** Move the rollback bar to just before feature index i (features.length = end). */
   onRollback: (index: number) => void;
+  /** Right-click menus, opened by the Part Studio. */
+  onFeatureMenu: (e: MouseEvent, featureId: string) => void;
+  onPartMenu: (e: MouseEvent, partId: string) => void;
+  onPlaneMenu: (e: MouseEvent, plane: PlaneName) => void;
+  /** Feature being renamed in place (from the menu); onRename(id, null) cancels. */
+  renamingId: string | null;
+  onRename: (featureId: string, name: string | null) => void;
 }
+
+/** Calls fn with the native event and stops the browser's own menu. */
+const menu = (fn: (e: MouseEvent) => void) => (e: ReactMouseEvent) => {
+  e.preventDefault();
+  e.stopPropagation();
+  fn(e.nativeEvent);
+};
 
 const PLANES: PlaneName[] = ['Top', 'Front', 'Right'];
 
@@ -69,7 +83,8 @@ export function FeatureList(p: Props) {
           (err ? ' error' : '') +
           (dragOver === i ? ' drop-target' : '')
         }
-        onDoubleClick={() => p.onEdit(f.id)}
+        onDoubleClick={() => p.renamingId !== f.id && p.onEdit(f.id)}
+        onContextMenu={menu((e) => p.onFeatureMenu(e, f.id))}
         onDragOver={(e) => {
           e.preventDefault();
           setDragOver(i);
@@ -80,10 +95,27 @@ export function FeatureList(p: Props) {
           setDragOver(null);
           p.onRollback(i + 1);
         }}
-        title={err || warn || `${f.name}: double-click to edit`}
+        title={err || warn || `${f.name}: double-click to edit, right-click for more`}
       >
         <span className="fl-icon">{icons[f.type]}</span>
-        <span className="fl-name">{f.name}</span>
+        {p.renamingId === f.id ? (
+          <input
+            className="fl-rename"
+            autoFocus
+            defaultValue={f.name}
+            onFocus={(e) => e.currentTarget.select()}
+            onBlur={(e) => {
+              const name = e.currentTarget.value.trim();
+              p.onRename(f.id, name && name !== f.name ? name : null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.currentTarget.blur();
+              if (e.key === 'Escape') p.onRename(f.id, null);
+            }}
+          />
+        ) : (
+          <span className="fl-name">{f.name}</span>
+        )}
         {err && <span className="fl-err" aria-label="Error">!</span>}
         {warn && <span className="fl-err warn" aria-label="Warning">!</span>}
         <span className="fl-actions">
@@ -118,6 +150,7 @@ export function FeatureList(p: Props) {
                 key={pl}
                 className={'fl-row' + (p.planeVisible[pl] ? '' : ' hidden-item')}
                 onMouseEnter={() => p.onHoverPlane(pl)}
+                onContextMenu={menu((e) => p.onPlaneMenu(e, pl))}
                 onMouseLeave={() => p.onHoverPlane(null)}
               >
                 <span className="fl-icon">{icons.plane}</span>
@@ -151,6 +184,8 @@ export function FeatureList(p: Props) {
                 key={part.id}
                 className={'fl-row' + (p.selectedParts.includes(part.id) ? ' selected' : '') + (hidden ? ' hidden-item' : '')}
                 onClick={(e) => p.onSelectPart(part.id, e.shiftKey || e.ctrlKey || e.metaKey)}
+                onContextMenu={menu((e) => p.onPartMenu(e, part.id))}
+                title="Right-click for more"
               >
                 <span className="fl-icon">{icons.part}</span>
                 <span className="fl-name">{part.name}</span>

@@ -16,6 +16,11 @@ A stripped-down, Onshape-style CAD tool in the browser, with a blue palette. A d
   to the second. Fastened, Slider and Planar mates (Revolute is in the mate dialog) with Flip primary, Reorient and an
   optional offset. **Mate connector** tool for named connectors with their own offset. Fix, Group, Hide / Isolate /
   Show all, a right-click menu on parts, and dragging parts along their free motion.
+- **Right-click menus** (Onshape style; a right click without dragging, since right drag rotates): faces (New sketch, View
+  normal to, Move face, Shell, Draft, Helix), edges (Fillet / Chamfer with the edge already picked), parts (Hide, Hide other,
+  Isolate, Zoom to selection, Export STEP), planes, empty space, sketch entities (the constraints that fit the selection,
+  construction, offset, delete), feature list (Edit, Rename, Suppress, Roll to here), assembly instances, mates, connectors,
+  groups, and tabs (Rename, Duplicate, Move, Delete). Menus live in `src/ui/ContextMenu.tsx`; each editor builds its item list.
 - Undo / redo (Ctrl+Z / Ctrl+Y), autosave in the browser (IndexedDB), download / open the document as JSON.
 - **Import**: STEP files keep their part names, colours and assembly tree, and repeated parts are read once. In a
   Part Studio, **Import STEP** adds an Import feature whose parts you can sketch on and build from; in an Assembly it

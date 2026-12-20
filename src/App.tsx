@@ -111,6 +111,20 @@ function Workspace({ initial }: { initial: RsDocument }) {
     }));
     if (id === active.id) setActiveId(doc.tabs.find((t) => t.id !== id)!.id);
   };
+  const duplicateTab = (id: string) => {
+    const src = doc.tabs.find((t) => t.id === id);
+    if (!src) return;
+    const fresh = src.kind === 'partStudio' ? emptyPartStudio('') : emptyAssembly('');
+    const names = doc.tabs.map((t) => t.name);
+    const base = `${src.name} copy`;
+    const copy: Tab = { ...structuredClone(src), id: fresh.id, name: names.includes(base) ? nextName(base, names) : base };
+    commit((d) => {
+      const tabs = [...d.tabs];
+      tabs.splice(tabs.findIndex((t) => t.id === id) + 1, 0, copy);
+      return { ...d, tabs };
+    });
+    setActiveId(copy.id);
+  };
   const moveTab = (id: string, to: number) =>
     commit((d) => {
       const tabs = [...d.tabs];
@@ -233,6 +247,7 @@ function Workspace({ initial }: { initial: RsDocument }) {
         onRename={(id, name) => commit((d) => ({ ...d, tabs: d.tabs.map((t) => (t.id === id ? { ...t, name } : t)) }))}
         onDelete={(id) => setPendingDelete(doc.tabs.find((t) => t.id === id) ?? null)}
         onMove={moveTab}
+        onDuplicate={duplicateTab}
       />
       {viewer && active.kind === 'partStudio' && (
         <PartStudioEditor key={active.id} ps={active} viewer={viewer} toolbarEl={toolbarEl} panelEl={panelEl} commit={commitStudio} sync={syncStudio} onHint={setHint} onToast={showToast} />
@@ -251,6 +266,7 @@ function Workspace({ initial }: { initial: RsDocument }) {
           checkpoint={checkpoint}
           onHint={setHint}
           onToast={showToast}
+          onOpenTab={setActiveId}
         />
       )}
       <input

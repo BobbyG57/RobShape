@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { TopBar } from './components/TopBar';
 import { Viewport } from './components/Viewport';
 import { TabBar } from './components/TabBar';
@@ -18,6 +18,7 @@ import {
 } from './model/document';
 import { useHistory } from './model/history';
 import { loadDocument, saveDocument } from './model/store';
+import { rememberUnits, setUnits } from './model/units';
 import { useInsertableParts } from './model/useParts';
 import { PartStudioEditor } from './partstudio/PartStudioEditor';
 import { AssemblyEditor } from './assembly/AssemblyEditor';
@@ -72,6 +73,8 @@ function Workspace({ initial }: { initial: RsDocument }) {
   }, []);
 
   const { commit, mutate, checkpoint, undo, redo, reset } = h;
+  // the document's length unit drives every input and label (src/model/units.ts)
+  useLayoutEffect(() => setUnits(doc.units), [doc.units]);
   const commitStudio = useMemo(() => {
     const id = active.id;
     return (fn: (t: PartStudio) => PartStudio) =>
@@ -195,6 +198,8 @@ function Workspace({ initial }: { initial: RsDocument }) {
       <TopBar
         docName={doc.name}
         onRename={(name) => commit((d) => ({ ...d, name }))}
+        units={doc.units ?? 'mm'}
+        onUnits={(units) => { rememberUnits(units); commit((d) => ({ ...d, units })); }}
         kernel={kstate}
         onNew={newDocument}
         onOpen={() => openInput.current?.click()}

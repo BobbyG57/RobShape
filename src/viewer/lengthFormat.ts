@@ -1,9 +1,10 @@
+import { getUnits, MM_PER, showLength } from '../model/units';
+
 /**
  * How the viewport shows lengths and angles (Measure results, Section offset).
  *
- * The model is always in millimetres. To show another unit system, set `viewer.lengths` to a different
- * `LengthFormat` (for example one built from the document's unit setting); the Measure and Section panels
- * read it every time they draw, so nothing else needs to change.
+ * The model is always in millimetres. By default `viewer.lengths` follows the document unit
+ * (src/model/units.ts); set it to another `LengthFormat` to override.
  */
 export interface LengthFormat {
   /** unit label shown next to inputs, e.g. "mm" */
@@ -26,6 +27,16 @@ export const MILLIMETRES: LengthFormat = {
   format: (mm) => `${trim(mm, 3)} mm`,
   toUnit: (mm) => mm,
   fromUnit: (v) => v,
+};
+
+/** The open document's unit (mm, in or ft), read at each call. */
+export const DOCUMENT_UNITS: LengthFormat = {
+  get unit() {
+    return getUnits();
+  },
+  format: (mm) => showLength(mm),
+  toUnit: (mm) => mm / MM_PER[getUnits()],
+  fromUnit: (v) => v * MM_PER[getUnits()],
 };
 
 export const formatAngle = (deg: number) => `${trim(deg, 2)}°`;

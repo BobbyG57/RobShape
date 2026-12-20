@@ -7,6 +7,8 @@ import { formatAngle } from '../viewer/lengthFormat';
 import type { MeshPart } from '../kernel/types';
 import { faceOfTriangle } from '../viewer/meshObject';
 import { icons } from './icons';
+import { LengthField } from '../ui/Toolbar';
+import { useUnits } from '../model/units';
 
 /** Onshape's default plane normals: Top +Z, Front -Y (seen from the front), Right +X. */
 const PLANES: { id: string; normal: [number, number, number] }[] = [
@@ -25,30 +27,6 @@ function offsetRange(viewer: Viewer, s: SectionDef): [number, number] {
   const c = n.dot(b.center) - n.dot(new THREE.Vector3(...s.origin));
   const r = b.radius * 1.02;
   return [Math.min(c - r, s.offset), Math.max(c + r, s.offset)];
-}
-
-/** A number box that lets you type freely ("-", "1.") and applies each value that parses. */
-function NumberInput({ value, onValue }: { value: number; onValue: (v: number) => void }) {
-  const [text, setText] = useState(String(value));
-  const focused = useRef(false);
-  useEffect(() => {
-    if (!focused.current || parseFloat(text) !== value) setText(String(value));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [value]);
-  return (
-    <input
-      type="text"
-      inputMode="decimal"
-      value={text}
-      onFocus={(e) => { focused.current = true; e.target.select(); }}
-      onBlur={() => { focused.current = false; setText(String(value)); }}
-      onChange={(e) => {
-        setText(e.target.value);
-        const v = parseFloat(e.target.value);
-        if (Number.isFinite(v)) onValue(v);
-      }}
-    />
-  );
 }
 
 /** Section view panel: pick a default plane or click a flat face, then slide the cut through the model. */
@@ -87,7 +65,7 @@ export function SectionPanel({ viewer, onClose }: { viewer: Viewer; onClose: () 
     };
   }, [viewer]);
 
-  const fmt = viewer.lengths;
+  useUnits(); // redraw when the document unit changes
   const set = (patch: Partial<SectionDef>) => s && viewer.setSection({ ...s, ...patch });
   const range = s ? offsetRange(viewer, s) : null;
   return (
@@ -112,11 +90,7 @@ export function SectionPanel({ viewer, onClose }: { viewer: Viewer; onClose: () 
         <p className="vt-note">{msg || (s?.source === 'Face' ? 'Cut at the picked face; a negative offset goes into the part. Click another face to move it.' : 'Or click a flat face of a part.')}</p>
         {s && range && (
           <>
-            <label className="vt-field">
-              <span>Offset</span>
-              <NumberInput value={round(fmt.toUnit(s.offset))} onValue={(v) => set({ offset: fmt.fromUnit(v) })} />
-              <em>{fmt.unit}</em>
-            </label>
+            <LengthField label="Offset" value={round(s.offset)} onChange={(v) => set({ offset: v })} />
             <input
               type="range"
               className="vt-slider"
@@ -180,6 +154,7 @@ export function MeasurePanel({ viewer, labelLayer, onClose }: { viewer: Viewer; 
     };
   }, [viewer, labelLayer, onClose]);
 
+  useUnits();
   const fmt = viewer.lengths;
   const list = [...st.list].reverse();
   return (

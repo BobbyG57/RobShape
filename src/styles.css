@@ -27,7 +27,7 @@ input, select { font: inherit; color: inherit; }
 .doc-title input { font-weight: 600; font-size: 14px; padding: 2px 6px; border: 1px solid var(--rs-primary); border-radius: var(--rs-radius); outline: none; }
 .doc-branch { font-size: 11px; color: var(--rs-text-muted); background: var(--rs-gray-100); padding: 2px 7px; border-radius: 10px; }
 .docbar-right { margin-left: auto; display: flex; align-items: center; gap: 12px; }
-.unit-chip { font-size: 11px; color: var(--rs-blue-700); background: var(--rs-blue-50); border: 1px solid var(--rs-blue-100); padding: 2px 8px; border-radius: 10px; }
+.unit-chip { cursor: pointer; width: auto; font: inherit; font-size: 11px; color: var(--rs-blue-700); background: var(--rs-blue-50); border: 1px solid var(--rs-blue-100); padding: 2px 8px; border-radius: 10px; }
 .avatar { width: 26px; height: 26px; border-radius: 50%; background: var(--rs-primary); color: white; display: grid; place-items: center; font-weight: 600; font-size: 12px; }
 
 .toolbar { display: flex; align-items: center; height: 44px; padding: 0 8px; gap: 2px; overflow-x: auto; background: var(--rs-surface); border-bottom: 1px solid var(--rs-border); }
@@ -304,11 +304,6 @@ input, select { font: inherit; color: inherit; }
 .vt-panel .seg button:last-child { border-right: 0; }
 .vt-panel .seg button:hover { background: var(--rs-blue-50); }
 .vt-panel .seg button.on { background: var(--rs-primary); color: white; }
-.vt-field { display: flex; align-items: center; gap: 8px; }
-.vt-field span { width: 46px; color: var(--rs-gray-700); }
-.vt-field input { flex: 1; min-width: 0; padding: 4px 6px; border: 1px solid var(--rs-border); border-radius: var(--rs-radius); font: inherit; }
-.vt-field input:focus { outline: none; border-color: var(--rs-primary); }
-.vt-field em { font-style: normal; color: var(--rs-text-muted); }
 .vt-slider { width: 100%; accent-color: var(--rs-primary); }
 .vt-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .vt-row .btn { display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; }

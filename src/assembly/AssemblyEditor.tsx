@@ -20,7 +20,7 @@ import { storeImport } from '../model/store';
 import type { PartInfo } from '../model/useParts';
 import type { Viewer } from '../viewer/Viewer';
 import { buildPartObject, faceGeometry, faceOfTriangle } from '../viewer/meshObject';
-import { DialogFrame, NumberField, Segmented, Toolbar, type ToolDef } from '../ui/Toolbar';
+import { DialogFrame, LengthField, NumberField, Segmented, Toolbar, type ToolDef } from '../ui/Toolbar';
 import { Filter, Section } from '../ui/ListParts';
 import { connFrame, dofFrame, dofLabel, explicitConnector, MATE_DOF, solve, type ConnLookup, type Solved } from './solver';
 
@@ -29,6 +29,10 @@ const DOF_LIMITS: Partial<Record<MateType, { min: number; max: number; unit: str
   revolute: { min: -180, max: 180, unit: 'deg', label: 'Angle' },
   slider: { min: -100, max: 100, unit: 'mm', label: 'Distance' },
 };
+/** A mate's free value: a length in the document's units (slider) or an angle in degrees. */
+function DofField({ lim, ...p }: { lim: { unit: string }; label: string; value: number; onChange: (v: number) => void }) {
+  return lim.unit === 'mm' ? <LengthField {...p} /> : <NumberField unit={lim.unit} {...p} />;
+}
 const COLOR_A = 0xf0c75e;
 const COLOR_B = 0x7fa9ee;
 const COLOR_BAD = 0xd64545;
@@ -895,17 +899,17 @@ export function AssemblyEditor(p: Props) {
           <button className={'btn small' + (m.flip ? ' on' : '')} title="Flip primary axis: face the two Z axes the same way or opposite" onClick={() => updMate({ flip: !m.flip })}>{icons.flip} Flip primary</button>
           <button className="btn small" title="Reorient secondary axis: turn 90° about the primary axis" onClick={() => updMate({ rot90: ((m.rot90 || 0) + 1) % 4 })}>{icons.rotate} Reorient{m.rot90 ? ` (${m.rot90 * 90}°)` : ''}</button>
         </div>
-        {lim && <NumberField label={lim.label} unit={lim.unit} value={round(m.value)} onChange={(value) => updMate({ value: clampMate(m, value) })} />}
+        {lim && <DofField lim={lim} label={lim.label} value={round(m.value)} onChange={(value) => updMate({ value: clampMate(m, value) })} />}
         {lim && (
           <div className="fd-row">
-            <NumberField label="Min" unit={lim.unit} value={m.min ?? lim.min} onChange={(min) => updMate({ min, value: Math.max(min, m.value) })} />
-            <NumberField label="Max" unit={lim.unit} value={m.max ?? lim.max} onChange={(max) => updMate({ max, value: Math.min(max, m.value) })} />
+            <DofField lim={lim} label="Min" value={m.min ?? lim.min} onChange={(min) => updMate({ min, value: Math.max(min, m.value) })} />
+            <DofField lim={lim} label="Max" value={m.max ?? lim.max} onChange={(max) => updMate({ max, value: Math.min(max, m.value) })} />
           </div>
         )}
         {m.type === 'planar' && (
           <>
-            <NumberField label="In-plane X" unit="mm" value={round(m.u || 0)} onChange={(u) => updMate({ u })} />
-            <NumberField label="In-plane Y" unit="mm" value={round(m.v || 0)} onChange={(v) => updMate({ v })} />
+            <LengthField label="In-plane X" value={round(m.u || 0)} onChange={(u) => updMate({ u })} />
+            <LengthField label="In-plane Y" value={round(m.v || 0)} onChange={(v) => updMate({ v })} />
             <NumberField label="Rotation" unit="deg" value={round(m.value)} onChange={(value) => updMate({ value })} />
           </>
         )}
@@ -915,9 +919,9 @@ export function AssemblyEditor(p: Props) {
         </label>
         {o && (
           <div className="fd-grid">
-            <NumberField label="X" unit="mm" value={o.x} onChange={(x) => setOff({ x })} />
-            <NumberField label="Y" unit="mm" value={o.y} onChange={(y) => setOff({ y })} />
-            <NumberField label="Z" unit="mm" value={o.z} onChange={(z) => setOff({ z })} />
+            <LengthField label="X" value={o.x} onChange={(x) => setOff({ x })} />
+            <LengthField label="Y" value={o.y} onChange={(y) => setOff({ y })} />
+            <LengthField label="Z" value={o.z} onChange={(z) => setOff({ z })} />
             <NumberField label="Angle" unit="deg" value={o.angle} onChange={(angle) => setOff({ angle })} />
           </div>
         )}
@@ -944,9 +948,9 @@ export function AssemblyEditor(p: Props) {
           <button className="btn small" onClick={() => updMc({ rot90: ((mc.rot90 || 0) + 1) % 4 })}>{icons.rotate} Reorient{mc.rot90 ? ` (${mc.rot90 * 90}°)` : ''}</button>
         </div>
         <div className="fd-grid">
-          <NumberField label="Move X" unit="mm" value={mc.offset[0]} onChange={(v) => setOffset(0, v)} />
-          <NumberField label="Move Y" unit="mm" value={mc.offset[1]} onChange={(v) => setOffset(1, v)} />
-          <NumberField label="Move Z" unit="mm" value={mc.offset[2]} onChange={(v) => setOffset(2, v)} />
+          <LengthField label="Move X" value={mc.offset[0]} onChange={(v) => setOffset(0, v)} />
+          <LengthField label="Move Y" value={mc.offset[1]} onChange={(v) => setOffset(1, v)} />
+          <LengthField label="Move Z" value={mc.offset[2]} onChange={(v) => setOffset(2, v)} />
           <NumberField label="Rotate Z" unit="deg" value={mc.angle} onChange={(angle) => updMc({ angle })} />
         </div>
         <div className="fd-note">A named connector on {mc.inst ? instName(mc.inst) : 'a part'}. Mates can use it like any other point, and it moves with the part.</div>

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { ViewCube } from './ViewCube';
 import { SectionCaps, type SectionDef } from './section';
-import { MILLIMETRES, type LengthFormat } from './lengthFormat';
+import { DOCUMENT_UNITS, type LengthFormat } from './lengthFormat';
 
 /** Named standard views. World is Z-up: Top = XY, Front = XZ, Right = YZ. */
 export type ViewName = 'front' | 'back' | 'top' | 'bottom' | 'left' | 'right' | 'iso';
@@ -76,8 +76,8 @@ export class Viewer {
    * it is on. Editors keep their own `interaction`; it comes back when the tool is set to null.
    */
   tool: Interaction | null = null;
-  /** How lengths are shown in viewport tools. Swap for the document's unit system. */
-  lengths: LengthFormat = MILLIMETRES;
+  /** How lengths are shown in viewport tools: the document unit unless overridden. */
+  lengths: LengthFormat = DOCUMENT_UNITS;
   /** Fires when the section plane changes (set, moved or cleared). */
   readonly sectionListeners = new Set<(s: SectionDef | null) => void>();
   private sectionDef: SectionDef | null = null;

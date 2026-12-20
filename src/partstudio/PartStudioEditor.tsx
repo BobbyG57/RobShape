@@ -21,7 +21,8 @@ import {
 import type { PlaneName, Viewer } from '../viewer/Viewer';
 import { COLORS } from '../viewer/Viewer';
 import { buildPartObject, faceGeometry, faceOfTriangle } from '../viewer/meshObject';
-import { DialogFrame, NumberField, Segmented, Toolbar, type ToolDef } from '../ui/Toolbar';
+import { getUnits, niceDefault, showLength, useUnits } from '../model/units';
+import { DialogFrame, LengthField, NumberField, Segmented, Toolbar, type ToolDef } from '../ui/Toolbar';
 import { Sketcher, entityLine, SKETCH_COLORS, type SketchStatus, type SketchTool } from './sketcher';
 import { FeatureList } from './FeatureList';
 import { applyProjections } from './linked';
@@ -79,6 +80,7 @@ interface Props {
 }
 
 export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync, onHint, onToast }: Props) {
+  useUnits(); // re-render labels (sketch plane offset, helix circles) when the document unit changes
   const stepInput = useRef<HTMLInputElement>(null);
   const [importing, setImporting] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -462,29 +464,29 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
           draft = { ...base, type, plane: selPlane?.plane ?? 'XY', offset: 0, planeRef: selPlane?.planeRef, face: selPlane?.face, ents: [], cons: [] };
           break;
         case 'extrude':
-          draft = { ...base, type, sketch: lastSketch, depth: 20, op, flip: false, symmetric: false };
+          draft = { ...base, type, sketch: lastSketch, depth: niceDefault(20), op, flip: false, symmetric: false };
           break;
         case 'revolve':
           draft = { ...base, type, sketch: lastSketch, axis: 'y', angle: 360, op };
           break;
         case 'fillet':
-          draft = { ...base, type, radius: 2, edges: [] };
+          draft = { ...base, type, radius: niceDefault(2), edges: [] };
           break;
         case 'chamfer':
-          draft = { ...base, type, radius: 1, edges: [] };
+          draft = { ...base, type, radius: niceDefault(1), edges: [] };
           break;
         case 'shell':
-          draft = { ...base, type, thickness: 2, faces: [] };
+          draft = { ...base, type, thickness: niceDefault(2), faces: [] };
           break;
         case 'moveFace':
-          draft = { ...base, type, mode: 'offset', distance: 1, dir: 'normal', faces: [] };
+          draft = { ...base, type, mode: 'offset', distance: niceDefault(1), dir: 'normal', faces: [] };
           break;
         case 'boolean':
           draft = { ...base, type, op: 'union', targets: selParts.slice(0, 1), tools: selParts.slice(1) };
           setBoolField(selParts.length ? 'tools' : 'targets');
           break;
         case 'plane':
-          draft = { ...base, type, base: selPlane?.plane && !selPlane.planeRef ? selPlane.plane : 'XY', offset: 20 };
+          draft = { ...base, type, base: selPlane?.plane && !selPlane.planeRef ? selPlane.plane : 'XY', offset: niceDefault(20) };
           break;
         case 'sweep': {
           // profile = the sketch before last, path = the last sketch or helix (draw the path last, like Onshape users do)
@@ -508,7 +510,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
           break;
         case 'helix': {
           const circle = [...sketches].reverse().flatMap((s) => s.ents.filter((e) => e.t === 'circle').map((e) => ({ sketch: s.id, ent: e.id })))[0];
-          draft = { ...base, type, ref: circle ? { circle } : {}, mode: 'pitch', height: 20, pitch: 5, turns: 4, fitHeight: true, startAngle: 0 };
+          draft = { ...base, type, ref: circle ? { circle } : {}, mode: 'pitch', height: niceDefault(20), pitch: niceDefault(5), turns: 4, fitHeight: true, startAngle: 0 };
           break;
         }
         default:
@@ -1027,7 +1029,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
               <span>Sketch plane</span>
               <span className="v">{pick ? 'Select a plane or flat face in the view' : label}</span>
             </button>
-            {!pick && !draft.planeRef && !draft.face && <NumberField label="Offset from plane" unit="mm" value={draft.offset} onChange={(v) => upd({ offset: v })} />}
+            {!pick && !draft.planeRef && !draft.face && <LengthField label="Offset from plane" value={draft.offset} onChange={(v) => upd({ offset: v })} />}
             {!pick && (
               <div className="fd-note">
                 {draft.ents.length} {draft.ents.length === 1 ? 'entity' : 'entities'}, {(draft.cons ?? []).length} constraints. Closed loops become regions; construction lines (Q) are ignored.
@@ -1058,7 +1060,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
             </label>
             {draft.type === 'extrude' ? (
               <>
-                <NumberField label="Depth" unit="mm" value={draft.depth} onChange={(v) => upd({ depth: v })} />
+                <LengthField label="Depth" value={draft.depth} onChange={(v) => upd({ depth: v })} />
                 <label className="fd-check"><input type="checkbox" checked={!!draft.symmetric} onChange={(e) => upd({ symmetric: e.target.checked })} /> Symmetric</label>
                 {!draft.symmetric && <label className="fd-check"><input type="checkbox" checked={!!draft.flip} onChange={(e) => upd({ flip: e.target.checked })} /> Opposite direction</label>}
               </>
@@ -1087,7 +1089,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
         body = (
           <>
             <div className="fd-selection">{draft.edges.length ? `${draft.edges.length} edge${draft.edges.length > 1 ? 's' : ''} selected` : 'Click edges in the view'}</div>
-            <NumberField label={draft.type === 'fillet' ? 'Radius' : 'Distance'} unit="mm" min={0} value={draft.radius} onChange={(v) => upd({ radius: v })} />
+            <LengthField label={draft.type === 'fillet' ? 'Radius' : 'Distance'} min={0} value={draft.radius} onChange={(v) => upd({ radius: v })} />
             {draft.edges.length > 0 && <button className="link-btn" onClick={() => upd({ edges: [] })}>Clear selection</button>}
           </>
         );
@@ -1097,7 +1099,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
         body = (
           <>
             <div className="fd-selection">{draft.faces.length ? `${draft.faces.length} face${draft.faces.length > 1 ? 's' : ''} to remove` : 'Click faces to remove'}</div>
-            <NumberField label="Thickness" unit="mm" min={0} value={draft.thickness} onChange={(v) => upd({ thickness: v })} />
+            <LengthField label="Thickness" min={0} value={draft.thickness} onChange={(v) => upd({ thickness: v })} />
             <label className="fd-check"><input type="checkbox" checked={!!draft.outward} onChange={(e) => upd({ outward: e.target.checked })} /> Thicken outward</label>
           </>
         );
@@ -1109,7 +1111,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
           <>
             <Segmented value={draft.mode} options={[['offset', 'Offset'], ['translate', 'Translate']]} onChange={(mode) => upd({ mode })} />
             <div className="fd-selection">{draft.faces.length ? `${draft.faces.length} face${draft.faces.length > 1 ? 's' : ''}` : 'Click flat faces, or round holes and bosses'}</div>
-            <NumberField label="Distance" unit="mm" value={draft.distance} onChange={(v) => upd({ distance: v })} />
+            <LengthField label="Distance" value={draft.distance} onChange={(v) => upd({ distance: v })} />
             {draft.mode === 'translate' ? (
               <>
                 <Segmented value={draft.dir ?? 'normal'} options={dirs} onChange={(dir) => upd({ dir })} />
@@ -1239,7 +1241,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       }
       case 'helix': {
         const circles = sketchesBefore.flatMap((s) =>
-          s.ents.filter((e) => e.t === 'circle' && !e.construction).map((e, i) => ({ value: s.id + '/' + e.id, label: `${s.name}: circle ${i + 1} (⌀ ${+(2 * (e.r ?? 0)).toFixed(2)})` })),
+          s.ents.filter((e) => e.t === 'circle' && !e.construction).map((e, i) => ({ value: s.id + '/' + e.id, label: `${s.name}: circle ${i + 1} (⌀ ${showLength(2 * (e.r ?? 0), getUnits(), 3)})` })),
         );
         const r = draft.ref;
         const circleValue = r.circle ? r.circle.sketch + '/' + r.circle.ent : '';
@@ -1265,9 +1267,9 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
             </label>
             <Segmented value={draft.mode} options={[['pitch', 'Height + pitch'], ['turns', 'Height + turns']]} onChange={(mode) => upd({ mode })} />
             {r.face && <label className="fd-check"><input type="checkbox" checked={!!draft.fitHeight} onChange={(e) => upd({ fitHeight: e.target.checked })} /> Full length of the face</label>}
-            {!(r.face && draft.fitHeight) && <NumberField label="Height" unit="mm" min={0} value={draft.height} onChange={(v) => upd({ height: v })} />}
+            {!(r.face && draft.fitHeight) && <LengthField label="Height" min={0} value={draft.height} onChange={(v) => upd({ height: v })} />}
             {draft.mode === 'pitch' ? (
-              <NumberField label="Pitch" unit="mm" min={0} value={draft.pitch} onChange={(v) => upd({ pitch: v })} />
+              <LengthField label="Pitch" min={0} value={draft.pitch} onChange={(v) => upd({ pitch: v })} />
             ) : (
               <NumberField label="Turns" unit="" min={0} value={draft.turns} onChange={(v) => upd({ turns: v })} />
             )}
@@ -1289,7 +1291,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
                 {(['XY', 'XZ', 'YZ'] as PlaneId[]).map((p) => <option key={p} value={p}>{PLANE_LABEL[p]}</option>)}
               </select>
             </label>
-            <NumberField label="Distance" unit="mm" value={draft.offset} onChange={(v) => upd({ offset: v })} />
+            <LengthField label="Distance" value={draft.offset} onChange={(v) => upd({ offset: v })} />
           </>
         );
         break;

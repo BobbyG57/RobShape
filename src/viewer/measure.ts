@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { MeshPart } from '../kernel/types';
 import { faceOfTriangle } from './meshObject';
 import type { Viewer } from './Viewer';
+import { subscribeUnits } from '../model/units';
 
 /** Pixels: how close the pointer must be to a vertex or centre point to snap to it, and to an edge. */
 const SNAP_POINT_PX = 11;
@@ -79,6 +80,7 @@ export class MeasureTool {
   private labels: { el: HTMLDivElement; at: () => THREE.Vector3; beside: boolean }[] = [];
   private nextId = 1;
   private frame = () => this.placeLabels();
+  private unsubUnits: () => void;
 
   constructor(
     private viewer: Viewer,
@@ -98,6 +100,7 @@ export class MeasureTool {
     };
     viewer.setCursor('crosshair');
     viewer.sectionListeners.add(this.redrawOnSection);
+    this.unsubUnits = subscribeUnits(() => this.update()); // labels follow the document unit
   }
 
   dispose() {
@@ -105,6 +108,7 @@ export class MeasureTool {
     this.viewer.setCursor('');
     this.viewer.frameListeners.delete(this.frame);
     this.viewer.sectionListeners.delete(this.redrawOnSection);
+    this.unsubUnits();
     this.clearGraphics();
     this.viewer.overlay.remove(this.group);
   }

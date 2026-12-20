@@ -11,6 +11,9 @@ interface Props {
   editingId: string | null;
   parts: { id: string; name: string }[];
   selectedParts: string[];
+  hiddenParts: string[];
+  /** Hide or show parts; 'all' with false shows every part. */
+  onSetPartsHidden: (ids: string[] | 'all', hidden: boolean) => void;
   planeVisible: Record<PlaneName, boolean>;
   onTogglePlane: (p: PlaneName) => void;
   onHoverPlane: (p: PlaneName | null) => void;
@@ -139,16 +142,37 @@ export function FeatureList(p: Props) {
       <div className="fl-parts">
         <Section title="Parts" count={p.parts.length}>
           {p.parts.length === 0 && <div className="fl-empty">No parts</div>}
-          {p.parts.map((part) => (
-            <div
-              key={part.id}
-              className={'fl-row' + (p.selectedParts.includes(part.id) ? ' selected' : '')}
-              onClick={(e) => p.onSelectPart(part.id, e.shiftKey || e.ctrlKey || e.metaKey)}
-            >
-              <span className="fl-icon">{icons.part}</span>
-              <span className="fl-name">{part.name}</span>
-            </div>
-          ))}
+          {p.parts.filter((part) => match(part.name)).map((part) => {
+            const hidden = p.hiddenParts.includes(part.id);
+            // the eye acts on every selected part when this one is among them
+            const ids = p.selectedParts.includes(part.id) ? p.selectedParts : [part.id];
+            return (
+              <div
+                key={part.id}
+                className={'fl-row' + (p.selectedParts.includes(part.id) ? ' selected' : '') + (hidden ? ' hidden-item' : '')}
+                onClick={(e) => p.onSelectPart(part.id, e.shiftKey || e.ctrlKey || e.metaKey)}
+              >
+                <span className="fl-icon">{icons.part}</span>
+                <span className="fl-name">{part.name}</span>
+                <span className="fl-actions always">
+                  <button
+                    title={hidden ? 'Show' : 'Hide'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      p.onSetPartsHidden(ids, !hidden);
+                    }}
+                  >
+                    {hidden ? icons.eyeOff : icons.eye}
+                  </button>
+                </span>
+              </div>
+            );
+          })}
+          {p.parts.some((part) => p.hiddenParts.includes(part.id)) && (
+            <button className="link-btn" onClick={() => p.onSetPartsHidden('all', false)}>
+              {icons.eye} Show all parts
+            </button>
+          )}
           {p.parts.length > 0 && (
             <button className="link-btn" disabled={!p.onExportStep} onClick={() => p.onExportStep?.()} title="Download a STEP file (mm) of these parts">
               {icons.download} {!p.onExportStep ? 'Exporting…' : p.selectedParts.length ? `Export ${p.selectedParts.length} selected as STEP` : 'Export all parts as STEP'}

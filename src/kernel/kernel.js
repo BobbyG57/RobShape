@@ -214,6 +214,7 @@ export function rebuild(features, { upTo = features.length, imports = new Map() 
     const f = features[fi];
     if (f.suppressed) { status[f.id] = { ok: true, suppressed: true }; continue; }
     const before = bodies.map((b) => [b, b.shape]);
+    const lenient = new Map();
     let warning = null;
     try {
       if (f.type === 'sketch') {
@@ -301,8 +302,13 @@ export function rebuild(features, { upTo = features.length, imports = new Map() 
         for (const [bid, idxs] of groupRefs(f.edges, 'e')) {
           const body = bodyOf(bodies, bid);
           const all = body.shape.edges;
+          // a rounded / chamfered edge changes the volume by about (1 - pi/4) r^2 per mm of edge; allow
+          // generously more, for sharp angles and edges the fillet runs on to along tangent faces
+          lenient.set(body, idxs.reduce((s, i) => s + (all[i] ? all[i].length : 0), 0) * r * r * 6 + 1e-6);
           const sel = idxs.map((i) => all[i]).filter(Boolean);
           if (sel.length !== idxs.length) throw new Error('Edge reference lost (part changed)');
+          const smooth = smoothEdges(body.shape, idxs);
+          if (idxs.some((i) => smooth[i])) throw new Error('A selected edge is smooth (its faces already blend into each other) or a seam, so it cannot be rounded. Pick a sharp edge.');
           const cfg = (e) => (sel.some((s) => s.isSame(e)) ? r : null);
           body.shape = f.type === 'fillet' ? body.shape.fillet(cfg) : body.shape.chamfer(cfg);
         }
@@ -342,7 +348,7 @@ export function rebuild(features, { upTo = features.length, imports = new Map() 
       } else if (f.type === 'moveFace') {
         warning = moveFaces(f, bodies);
       }
-      checkValid(bodies, before);
+      checkValid(bodies, before, lenient);
       status[f.id] = warning ? { ok: true, warning } : { ok: true };
     } catch (err) {
       // OpenCascade throws bare WebAssembly exceptions with no message.
@@ -354,9 +360,10 @@ export function rebuild(features, { upTo = features.length, imports = new Map() 
 
 // ---------- result check ----------
 /** Is this a valid solid (no broken faces, gaps or self-intersections OpenCascade can detect)? */
-export function isValidShape(shape) {
+/** OpenCascade's shape check; geometry = false checks the topology only. */
+export function isValidShape(shape, geometry = true) {
   const oc = R.getOC();
-  const a = new oc.BRepCheck_Analyzer(shape.wrapped, true, false);
+  const a = new oc.BRepCheck_Analyzer(shape.wrapped, geometry, false);
   try { return a.IsValid(); } finally { a.delete(); }
 }
 
@@ -365,13 +372,22 @@ export function isValidShape(shape) {
  * "succeed" with broken geometry (a fillet that tears a face, say); that must not reach export.
  * A part that was already invalid before the feature (some imported files) is let through.
  * On failure the parts go back to how they were and the feature reports an error.
+ *
+ * lenient: part -> largest believable volume change. Imported parts (Onshape exports split round
+ * faces in halves) often come out of a good fillet failing OpenCascade's strict geometry check;
+ * such a result is kept when its topology checks out and its volume changed by a believable amount.
  */
-function checkValid(bodies, before) {
+function checkValid(bodies, before, lenient = new Map()) {
   const old = new Map(before);
   for (const b of bodies) {
     if (old.get(b) === b.shape) continue;
     if (isValidShape(b.shape)) continue;
     if (old.has(b) && !isValidShape(old.get(b))) continue;
+    if (lenient.has(b) && old.has(b) && isValidShape(b.shape, false)) {
+      let dv = Infinity;
+      try { dv = Math.abs(R.measureVolume(b.shape) - R.measureVolume(old.get(b))); } catch { /* not a solid */ }
+      if (dv <= lenient.get(b)) continue;
+    }
     bodies.splice(0, bodies.length, ...before.map(([ob, sh]) => { ob.shape = sh; return ob; }));
     throw new Error(`This would make ${b.name} invalid (broken faces). Try a smaller size or other edges/faces.`);
   }
@@ -808,8 +824,48 @@ export function meshShape(shape, id, name) {
     // surface / curve type per face and edge, so the UI only offers valid picks (e.g. helix on a cylinder)
     faceKinds: shape.faces.map((f) => f.geomType),
     edgeKinds: shape.edges.map((e) => e.geomType),
+    edgeSmooth: smoothEdges(shape),
     connectors: connectorsOf(shape),
   };
+}
+
+/**
+ * Per edge of shape.edges: true where its two faces meet tangentially (a smooth edge, such as
+ * where a fillet runs into a flat face), and for seams of round faces (one face on both sides).
+ * Such an edge cannot be filleted or chamfered itself.
+ */
+export function smoothEdges(shape, only = null) {
+  const edges = shape.edges;
+  const want = only ? new Set(only) : null;
+  const byHash = new Map();
+  edges.forEach((e, i) => {
+    const h = e.hashCode;
+    if (!byHash.has(h)) byHash.set(h, []);
+    byHash.get(h).push(i);
+  });
+  const facesOf = edges.map(() => []);
+  for (const f of shape.faces) {
+    for (const fe of f.edges) {
+      const i = (byHash.get(fe.hashCode) || []).find((k) => edges[k].isSame(fe));
+      if (i !== undefined && !facesOf[i].includes(f)) facesOf[i].push(f);
+    }
+  }
+  return edges.map((e, i) => {
+    if (want && !want.has(i)) return false;
+    const fs = facesOf[i];
+    if (fs.length < 2) return true;
+    if (fs.length > 2) return false;
+    try {
+      const p = e.pointAt(0.5);
+      // normalAt is not unit length on every surface type (cylinders): normalise before comparing
+      const a = fs[0].normalAt(p), b = fs[1].normalAt(p);
+      const la = Math.hypot(a.x, a.y, a.z), lb = Math.hypot(b.x, b.y, b.z);
+      if (la < 1e-12 || lb < 1e-12) return false;
+      return Math.abs(a.x * b.x + a.y * b.y + a.z * b.z) / (la * lb) > 0.9995;
+    } catch {
+      return false;
+    }
+  });
 }
 
 // Mate-connector candidates, like Onshape's implicit mate connectors.

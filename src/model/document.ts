@@ -20,6 +20,10 @@ export interface SketchEntity {
   dw?: number;
   dh?: number;
   dd?: number;
+  /** where a dimension's text sits, relative to the line midpoint or circle centre (sketch mm) */
+  dAt?: Vec2;
+  /** line dimension: true length, or only its horizontal / vertical extent */
+  dMode?: 'aligned' | 'h' | 'v';
   /** construction geometry (Q) never makes profiles */
   construction?: boolean;
 }

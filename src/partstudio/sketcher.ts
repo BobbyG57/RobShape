@@ -4,13 +4,19 @@
 // Onshape-style inference: while drawing or dragging, the cursor snaps to points, midpoints, curves and
 // horizontal/vertical alignments, and those snaps become constraints that the solver (solver.ts) keeps.
 import * as THREE from 'three';
+import { Line2 } from 'three/examples/jsm/lines/Line2.js';
+import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import type { PtRef, SketchConstraint, SketchEntity, Vec2 } from '../model/document';
 import type { Viewer } from '../viewer/Viewer';
 import { ORIGIN, coincidentGroup, point, pruneConstraints, rectLines, refKey, sameRef, solve, upgradeSketch } from './solver';
 
 export type SketchTool = 'select' | 'line' | 'rect' | 'circle' | 'dim';
 
-export const SKETCH_COLORS = { sketch: 0x2b6fdb, construction: 0x7a8594, hover: 0x9dbdf3, select: 0xe0a100, node: 0x1b2a3d, plane: 0x2b6fdb };
+export const SKETCH_COLORS = { sketch: 0x2b6fdb, construction: 0x7a8594, hover: 0x9dbdf3, select: 0xe0a100, node: 0x1b2a3d, plane: 0x2b6fdb, dim: 0x26364a };
+
+/** Sketch line weights in screen pixels (WebGL's own lines are always 1 px, so these are Line2 "fat" lines). */
+export const SKETCH_WEIGHT = { line: 2.25, construction: 1.5, preview: 1.75, faint: 1.5 };
 
 const uid = () => Math.random().toString(36).slice(2, 9);
 const dist = (a: Vec2, b: Vec2) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -29,13 +35,22 @@ export function entityPoints(e: SketchEntity): Vec2[] {
   return [];
 }
 
-/** A THREE.Line for an entity, in sketch-plane coordinates. */
-export function entityLine(e: SketchEntity, color: number, faint = false) {
-  const g = new THREE.BufferGeometry().setFromPoints(entityPoints(e).map(([x, y]) => new THREE.Vector3(x, y, 0.01)));
-  const m = e.construction
-    ? new THREE.LineDashedMaterial({ color, dashSize: 2, gapSize: 1.5, transparent: true, opacity: faint ? 0.5 : 1, depthTest: faint })
-    : new THREE.LineBasicMaterial({ color, transparent: faint, opacity: faint ? 0.6 : 1, depthTest: faint });
-  const l = new THREE.Line(g, m);
+/** A fat line for an entity, in sketch-plane coordinates. `faint` is for sketches shown outside sketch mode. */
+export function entityLine(e: SketchEntity, color: number, faint = false, width?: number) {
+  const pts = entityPoints(e);
+  const geo = new LineGeometry();
+  geo.setPositions(pts.flatMap(([x, y]) => [x, y, 0.01]));
+  const m = new LineMaterial({
+    color,
+    linewidth: width ?? (faint ? SKETCH_WEIGHT.faint : e.construction ? SKETCH_WEIGHT.construction : SKETCH_WEIGHT.line),
+    dashed: !!e.construction,
+    dashSize: 2,
+    gapSize: 1.5,
+    transparent: true,
+    opacity: faint ? (e.construction ? 0.5 : 0.7) : 1,
+    depthTest: faint,
+  });
+  const l = new Line2(geo, m);
   if (e.construction) l.computeLineDistances();
   l.renderOrder = 5;
   return l;
@@ -590,7 +605,8 @@ export class Sketcher {
       const color = this.selected.has(e.id) ? SKETCH_COLORS.select : this.hover === e.id ? SKETCH_COLORS.hover : e.construction ? SKETCH_COLORS.construction : SKETCH_COLORS.sketch;
       this.group.add(entityLine(e, color));
     }
-    if (this.preview) this.group.add(entityLine(this.preview, SKETCH_COLORS.hover));
+    if (this.preview) this.group.add(entityLine(this.preview, SKETCH_COLORS.sketch, false, SKETCH_WEIGHT.preview));
+    this.drawDimensions();
 
     // inference guides: dashed lines from the aligned point to the cursor
     const inf = this.inference;
@@ -631,22 +647,150 @@ export class Sketcher {
     this.renderLabels();
   }
 
+  /** Where a dimension's text goes by default: off the side of a line away from the sketch, or out from a circle at 45°. */
+  private defaultDimAt(e: SketchEntity): Vec2 {
+    const px = this.viewer.pixelSize();
+    if (e.t === 'circle') { const k = (e.r! + px * 22) * Math.SQRT1_2; return [k, k]; }
+    const [a, b] = e.p!, L = dist(a, b) || 1;
+    let n: Vec2 = [-(b[1] - a[1]) / L, (b[0] - a[0]) / L];
+    const all = this.ents.flatMap((x) => (x.t === 'circle' ? [x.c!] : x.p ?? []));
+    const cx = all.reduce((s, p) => s + p[0], 0) / (all.length || 1), cy = all.reduce((s, p) => s + p[1], 0) / (all.length || 1);
+    const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+    if ((mx - cx) * n[0] + (my - cy) * n[1] < 0) n = [-n[0], -n[1]];
+    return [n[0] * px * 24, n[1] * px * 24];
+  }
+
+  /** Dimension drawing in sketch coordinates: text point, line segments and arrow tips (tip, outward direction). */
+  private dimGeometry(e: SketchEntity) {
+    const px = this.viewer.pixelSize();
+    const segs: [Vec2, Vec2][] = [];
+    const arrows: { tip: Vec2; dir: Vec2 }[] = [];
+    const add = (p: Vec2, v: Vec2, k: number): Vec2 => [p[0] + v[0] * k, p[1] + v[1] * k];
+    const unit = (v: Vec2): Vec2 => { const l = Math.hypot(v[0], v[1]) || 1; return [v[0] / l, v[1] / l]; };
+    if (e.t === 'circle' && e.dd) {
+      const c = e.c!, at = e.dAt ?? this.defaultDimAt(e);
+      const T = add(c, at, 1), u = unit(at);
+      const p1 = add(c, u, e.r!), p2 = add(c, u, -e.r!);
+      segs.push([p2, Math.hypot(at[0], at[1]) > e.r! ? T : p1]);
+      arrows.push({ tip: p1, dir: u }, { tip: p2, dir: [-u[0], -u[1]] });
+      return { text: T, segs, arrows };
+    }
+    if (e.t !== 'line' || !e.d) return null;
+    const [a, b] = e.p!;
+    const mid: Vec2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    const at = e.dAt ?? this.defaultDimAt(e);
+    const T = add(mid, at, 1);
+    let A: Vec2, B: Vec2, text: Vec2;
+    if (e.dMode === 'h') { A = [a[0], T[1]]; B = [b[0], T[1]]; text = T; }
+    else if (e.dMode === 'v') { A = [T[0], a[1]]; B = [T[0], b[1]]; text = T; }
+    else {
+      const u = unit([b[0] - a[0], b[1] - a[1]]), n: Vec2 = [-u[1], u[0]];
+      const o = at[0] * n[0] + at[1] * n[1];
+      A = add(a, n, o); B = add(b, n, o);
+      const t = (T[0] - A[0]) * u[0] + (T[1] - A[1]) * u[1];
+      text = add(A, u, t);
+    }
+    // extension lines from the geometry to just past the dimension line
+    for (const [p, q] of [[a, A], [b, B]] as [Vec2, Vec2][]) {
+      const d = dist(p, q);
+      if (d < px * 4) continue;
+      const v = unit([q[0] - p[0], q[1] - p[1]]);
+      segs.push([add(p, v, px * 3), add(q, v, px * 5)]);
+    }
+    // dimension line, stretched to reach text placed beyond the ends
+    const u = unit([B[0] - A[0], B[1] - A[1]]), L = dist(A, B);
+    const t = (text[0] - A[0]) * u[0] + (text[1] - A[1]) * u[1];
+    segs.push([add(A, u, Math.min(0, t)), add(A, u, Math.max(L, t))]);
+    arrows.push({ tip: A, dir: [-u[0], -u[1]] }, { tip: B, dir: u });
+    return { text, segs, arrows };
+  }
+
+  private drawDimensions() {
+    const px = this.viewer.pixelSize();
+    const lines: number[] = [];
+    const tris: number[] = [];
+    for (const e of this.ents) {
+      const g = this.dimGeometry(e);
+      if (!g) continue;
+      for (const [p, q] of g.segs) lines.push(p[0], p[1], 0.02, q[0], q[1], 0.02);
+      for (const { tip, dir } of g.arrows) {
+        const len = px * 9, w = px * 3;
+        const bx = tip[0] - dir[0] * len, by = tip[1] - dir[1] * len;
+        tris.push(tip[0], tip[1], 0.02, bx - dir[1] * w, by + dir[0] * w, 0.02, bx + dir[1] * w, by - dir[0] * w, 0.02);
+      }
+    }
+    if (lines.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(lines, 3));
+      const l = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: SKETCH_COLORS.dim, depthTest: false, transparent: true }));
+      l.renderOrder = 6;
+      this.group.add(l);
+    }
+    if (tris.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(tris, 3));
+      const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: SKETCH_COLORS.dim, depthTest: false, side: THREE.DoubleSide, transparent: true }));
+      m.renderOrder = 6;
+      this.group.add(m as unknown as THREE.Line);
+    }
+  }
+
+  /** Dragging a dimension's text places it; on slanted lines the position picks aligned, horizontal or vertical. */
+  private startDimDrag(e: SketchEntity, down: PointerEvent) {
+    if (down.button !== 0) return;
+    down.stopPropagation();
+    down.preventDefault();
+    let moved = false;
+    const onMove = (ev: PointerEvent) => {
+      if (!moved && Math.hypot(ev.clientX - down.clientX, ev.clientY - down.clientY) < 3) return;
+      moved = true;
+      const raw = this.local(ev);
+      if (!raw) return;
+      if (e.t === 'circle') e.dAt = [raw[0] - e.c![0], raw[1] - e.c![1]];
+      else {
+        const [a, b] = e.p!;
+        const mid: Vec2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        e.dAt = [raw[0] - mid[0], raw[1] - mid[1]];
+        const dx = Math.abs(b[0] - a[0]), dy = Math.abs(b[1] - a[1]), tiny = 1e-6;
+        let mode: 'aligned' | 'h' | 'v' = 'aligned';
+        if (dx > tiny && dy > tiny) {
+          const inX = raw[0] > Math.min(a[0], b[0]) && raw[0] < Math.max(a[0], b[0]);
+          const inY = raw[1] > Math.min(a[1], b[1]) && raw[1] < Math.max(a[1], b[1]);
+          if (inX && !inY) mode = 'h';
+          else if (inY && !inX) mode = 'v';
+        }
+        if (mode !== (e.dMode ?? 'aligned')) {
+          // keep the geometry still: the dimension now measures what the line already is
+          e.d = +(mode === 'h' ? dx : mode === 'v' ? dy : dist(a, b)).toFixed(6);
+          e.dMode = mode === 'aligned' ? undefined : mode;
+        }
+      }
+      this.render();
+      this.cb.onChange(structuredClone(this.ents), structuredClone(this.cons), false);
+    };
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (moved) this.changed(true);
+      else this.openDimEditor(e, ev, e.t === 'circle' ? 'dd' : 'd');
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
+
   private renderLabels() {
     this.layer.textContent = '';
     this.labels = [];
     for (const e of this.ents) {
-      const items: { k: 'd' | 'dd'; text: string; at: Vec2; dx?: number; dy?: number }[] = [];
-      if (e.t === 'line' && e.d) items.push({ k: 'd', text: fmt(e.d), at: [(e.p![0][0] + e.p![1][0]) / 2, (e.p![0][1] + e.p![1][1]) / 2], ...this.normalOffset(e, -16) });
-      if (e.t === 'circle' && e.dd) items.push({ k: 'dd', text: '⌀' + fmt(e.dd), at: [e.c![0] + e.r! * 0.71, e.c![1] + e.r! * 0.71], dx: 16, dy: -10 });
-      for (const it of items) {
-        const b = document.createElement('button');
-        b.className = 'sk-dim';
-        b.textContent = it.text;
-        b.title = 'Edit dimension';
-        b.addEventListener('click', (ev) => this.openDimEditor(e, ev, it.k));
-        this.layer.appendChild(b);
-        this.labels.push({ el: b, at: it.at, dx: it.dx || 0, dy: it.dy || 0 });
-      }
+      const g = this.dimGeometry(e);
+      if (!g) continue;
+      const b = document.createElement('button');
+      b.className = 'sk-dim';
+      b.textContent = (e.t === 'circle' ? '⌀' : '') + fmt(e.t === 'circle' ? e.dd! : e.d!);
+      b.title = 'Drag to place, click to edit';
+      b.addEventListener('pointerdown', (ev) => this.startDimDrag(e, ev));
+      this.layer.appendChild(b);
+      this.labels.push({ el: b, at: g.text, dx: 0, dy: 0 });
     }
     // constraint glyphs (coincident points show as shared nodes instead)
     const stack = new Map<string, number>();
@@ -657,7 +801,13 @@ export class Sketcher {
         const l = this.ents.find((e) => e.id === c.e);
         if (!l || l.t !== 'line') continue;
         at = [(l.p![0][0] + l.p![1][0]) / 2, (l.p![0][1] + l.p![1][1]) / 2];
-        ({ dx, dy } = this.normalOffset(l, 14));
+        // constraint icons sit on the inner side of the line; dimensions default to the outer side
+        const out = this.defaultDimAt(l);
+        const [sx, sy] = this.viewer.toScreen(new THREE.Vector3(at[0], at[1], 0).applyMatrix4(this.plane));
+        const [ox, oy] = this.viewer.toScreen(new THREE.Vector3(at[0] + out[0], at[1] + out[1], 0).applyMatrix4(this.plane));
+        const k = Math.hypot(ox - sx, oy - sy) || 1;
+        dx = (-(ox - sx) / k) * 14;
+        dy = (-(oy - sy) / k) * 14;
       } else {
         at = point(this.ents, (c as { a: PtRef }).a);
         dx = 12; dy = 12;
@@ -682,17 +832,6 @@ export class Sketcher {
     this.positionLabels();
   }
 
-  /** Screen offset perpendicular to a line, `px` pixels to one side. */
-  private normalOffset(l: SketchEntity, px: number) {
-    const [a, b] = l.p!;
-    const sa = this.viewer.toScreen(new THREE.Vector3(a[0], a[1], 0).applyMatrix4(this.plane));
-    const sb = this.viewer.toScreen(new THREE.Vector3(b[0], b[1], 0).applyMatrix4(this.plane));
-    const dx = sb[0] - sa[0], dy = sb[1] - sa[1], L = Math.hypot(dx, dy) || 1;
-    let nx = -dy / L, ny = dx / L;
-    if (ny < 0 || (Math.abs(ny) < 1e-6 && nx < 0)) { nx = -nx; ny = -ny; } // below / right of the line
-    return { dx: nx * px, dy: ny * px };
-  }
-
   private positionLabels() {
     for (const l of this.labels) {
       const [x, y] = this.viewer.toScreen(new THREE.Vector3(l.at[0], l.at[1], 0).applyMatrix4(this.plane));
@@ -704,7 +843,12 @@ export class Sketcher {
     this.dimEditor?.remove();
     const host = this.viewer.renderer.domElement.parentElement!;
     const r = host.getBoundingClientRect();
-    const fields: [keyof SketchEntity, string, number][] = e.t === 'line' ? [['d', 'Length', e.d || dist(e.p![0], e.p![1])]]
+    const lineMeasure = () => {
+      const [a, b] = e.p!;
+      return e.dMode === 'h' ? Math.abs(b[0] - a[0]) : e.dMode === 'v' ? Math.abs(b[1] - a[1]) : dist(a, b);
+    };
+    const lineLabel = e.dMode === 'h' ? 'Horizontal' : e.dMode === 'v' ? 'Vertical' : 'Length';
+    const fields: [keyof SketchEntity, string, number][] = e.t === 'line' ? [['d', lineLabel, e.d || lineMeasure()]]
       : e.t === 'circle' ? [['dd', 'Diameter', e.dd || e.r! * 2]]
       : [];
     if (!fields.length) return;
@@ -745,6 +889,7 @@ export class Sketcher {
         const v = evalNum(inp.value);
         if (v > 0) (e as unknown as Record<string, number>)[inp.dataset.k!] = v;
       }
+      if (!e.dAt) e.dAt = this.defaultDimAt(e);
       solve(this.ents, this.cons);
       close();
       this.changed(true);
@@ -752,6 +897,8 @@ export class Sketcher {
     ok.addEventListener('click', apply);
     rm.addEventListener('click', () => {
       for (const [k] of fields) delete e[k];
+      delete e.dAt;
+      delete e.dMode;
       close();
       this.changed(true);
     });

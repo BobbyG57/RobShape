@@ -120,14 +120,22 @@ export function solve(ents: SketchEntity[], cons: SketchConstraint[], pinned: Se
         }
       }
     }
-    // driving line lengths
+    // driving line dimensions: true length, or horizontal / vertical extent
     for (const e of ents) {
       if (e.t !== 'line' || !(e.d! > 0)) continue;
       const [ra, rb] = lineRefs(e.id);
       const a = e.p![0], b = e.p![1];
-      const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1e-9;
       const wa = w(ra), wb = w(rb), s = wa + wb;
       if (!s) continue;
+      const dx = b[0] - a[0], dy = b[1] - a[1];
+      if (e.dMode === 'h' || e.dMode === 'v') {
+        const i = e.dMode === 'h' ? 0 : 1, cur = i ? dy : dx;
+        const g = cur - (cur < 0 ? -1 : 1) * e.d!;
+        const da = (g * wa) / s, db = (-g * wb) / s;
+        if (i) { shift(a, 0, da); shift(b, 0, db); } else { shift(a, da, 0); shift(b, db, 0); }
+        continue;
+      }
+      const L = Math.hypot(dx, dy) || 1e-9;
       const g = L - e.d!, ux = dx / L, uy = dy / L;
       shift(a, (ux * g * wa) / s, (uy * g * wa) / s);
       shift(b, (-ux * g * wb) / s, (-uy * g * wb) / s);

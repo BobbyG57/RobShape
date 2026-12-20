@@ -72,6 +72,9 @@ export class Viewer {
   /** Called every frame after rendering (for HTML labels that follow 3D points). */
   readonly frameListeners = new Set<() => void>();
   private tints = new Map<string, number>();
+  private faded = false;
+  /** Whole-part hover highlight. Off while picking faces, so only the face lights up. */
+  bodyHover = true;
   private dragOwned = false;
   private cube: ViewCube;
   private container: HTMLElement;
@@ -175,6 +178,25 @@ export class Viewer {
     this.hoveredId = null;
     this.applyDisplayMode();
     this.refreshColors();
+    if (this.faded) this.applyFade();
+  }
+
+  /** Fade parts back (while sketching) so the sketch reads on top. */
+  setBodiesFaded(faded: boolean) {
+    this.faded = faded;
+    this.applyFade();
+  }
+
+  private applyFade() {
+    this.bodiesRoot.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+      if (!m) return;
+      const isMesh = (o as THREE.Mesh).isMesh;
+      m.transparent = this.faded;
+      m.opacity = this.faded ? (isMesh ? 0.35 : 0.3) : 1;
+      m.depthWrite = !this.faded || !isMesh;
+      m.needsUpdate = true;
+    });
   }
 
   setPlanesVisible(visible: boolean) {
@@ -395,7 +417,7 @@ export class Viewer {
     }
     if (e.buttons !== 0) return; // no preselection while dragging the view
     this.interaction?.hover?.(e);
-    this.setHover(this.pick(e));
+    this.setHover(this.bodyHover ? this.pick(e) : null);
   };
 
   private setHover(id: string | null) {

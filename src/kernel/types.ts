@@ -25,8 +25,18 @@ export interface MeshPart {
   connectors: Connector[];
 }
 
+/** A sketch plane in world space: origin, in-plane x and y axes, normal. */
+export interface Frame {
+  o: [number, number, number];
+  x: [number, number, number];
+  y: [number, number, number];
+  n: [number, number, number];
+}
+
 export interface FeatureStatus {
   ok: boolean;
+  /** sketches: the plane the sketch was built on */
+  frame?: Frame;
   suppressed?: boolean;
   error?: string;
 }

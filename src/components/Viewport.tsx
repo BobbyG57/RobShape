@@ -32,6 +32,7 @@ export function Viewport({ onReady }: Props) {
   useEffect(() => {
     const v = new Viewer(host.current!, cubeHost.current!);
     viewer.current = v;
+    if (import.meta.env.DEV) (window as unknown as { __viewer?: Viewer }).__viewer = v; // for browser tests
     onReady(v);
     // Onshape-like view shortcuts: F fits, number keys pick standard views.
     const onKey = (e: KeyboardEvent) => {

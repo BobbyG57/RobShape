@@ -34,6 +34,30 @@ const meshes = meshBodies(bodies);
 check(meshes.every((m) => m.triangles.length > 0 && m.connectors.length > 1), 'meshes and connectors');
 check(meshes.every((m, i) => m.faceGroups.map((g) => g.faceId).join() === bodies[i].shape.faces.map((_, k) => k).join()), 'face groups carry face indices');
 
+// sketch on a face: faces are picked on the model as built just before the sketch, like the UI does
+{
+  const faceWhere = (shape, want) => shape.faces.findIndex((f) => f.geomType === 'PLANE' && want(f.center, f.normalAt(f.center)));
+  const base = features.slice(0, 3);
+  const top = faceWhere(rebuild(base).bodies[0].shape, (c, n) => n.z > 0.99 && Math.abs(c.z - 10) < 1e-6);
+  const step1 = [...base,
+    { id: 'skf', type: 'sketch', name: 'Sketch F', plane: 'XY', offset: 0, face: { b: 'ex1', f: top }, ents: [{ id: 'c', t: 'circle', c: [20, 0], r: 4 }] },
+    { id: 'exf', type: 'extrude', name: 'Extrude F', sketch: 'skf', depth: 5, op: 'add' }];
+  const side = faceWhere(rebuild(step1).bodies[0].shape, (c, n) => n.y < -0.99);
+  check(top >= 0 && side >= 0, `found top (${top}) and side (${side}) faces`);
+  const onFace = [...step1,
+    { id: 'sks', type: 'sketch', name: 'Sketch S', plane: 'XY', offset: 0, face: { b: 'ex1', f: side }, ents: [{ id: 'c', t: 'circle', c: [0, 5], r: 2 }] },
+    { id: 'exs', type: 'extrude', name: 'Extrude S', sketch: 'sks', depth: 3, op: 'add' }];
+  const r = rebuild(onFace);
+  check(r.status.skf.ok && r.status.exf.ok && r.status.sks.ok && r.status.exs.ok, 'sketch on faces + extrude: ' + JSON.stringify([r.status.skf.error, r.status.exf.error, r.status.sks.error, r.status.exs.error]));
+  const fr = r.status.skf.frame;
+  check(fr && Math.abs(fr.o[2] - 10) < 1e-6 && fr.n[2] > 0.99, 'top face frame at z=10 facing up: ' + JSON.stringify(fr));
+  const bb = r.bodies[0].shape.boundingBox.bounds;
+  check(Math.abs(bb[1][2] - 15) < 1e-3, `boss rises to z=15 (got ${bb[1][2]})`);
+  check(Math.abs(bb[0][1] + 28) < 1e-3, `side boss reaches y=-28 (got ${bb[0][1]})`);
+  const sf = r.status.sks.frame;
+  check(sf && sf.y[2] > 0.99 && Math.abs(sf.o[1] + 25) < 1e-6, 'side face sketch is upright: ' + JSON.stringify(sf));
+}
+
 const b2 = rebuild([...features, { id: 'bo', type: 'boolean', name: 'Boolean 1', op: 'union', targets: ['ex1'], tools: ['ex3'] }]);
 check(b2.status.bo.ok && b2.bodies.length === 1, 'boolean union merges two parts');
 

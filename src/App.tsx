@@ -210,7 +210,7 @@ function Workspace({ initial }: { initial: RsDocument }) {
       <main className="workspace">
         <aside className="left" ref={setPanelEl} />
         <div className="viewport-wrap">
-          <Viewport onReady={setViewer} />
+          <Viewport onReady={setViewer} scope={active.id} />
           {hint && <div className="vp-hint">{hint}</div>}
           {toast && <div className="toast" role="status">{toast}</div>}
           {kstate.phase !== 'ready' && (

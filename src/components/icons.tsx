@@ -52,6 +52,7 @@ export const icons = {
   rect: <I><rect x="3" y="5" width="14" height="10" /><circle cx="3" cy="15" r="1.4" fill={B} /><circle cx="17" cy="5" r="1.4" fill={B} /></I>,
   circle: <I><circle cx="10" cy="10" r="6.5" /><circle cx="10" cy="10" r="1.4" fill={B} /></I>,
   arc: <I><path d="M3 15a8 8 0 0 1 14 0" /><circle cx="3" cy="15" r="1.4" fill={B} /><circle cx="17" cy="15" r="1.4" fill={B} /></I>,
+  tangentArc: <I><path d="M3 15h6" /><path d="M9 15a5 5 0 0 0 5-5V5" /><circle cx="9" cy="15" r="1.4" fill={B} /></I>,
   polygon: <I><path d="M10 3l6.5 4v6L10 17l-6.5-4V7z" /><circle cx="10" cy="10" r="1.2" fill={B} /></I>,
   spline: <I><path d="M3 15c3-9 6 1 9-5s4-3 5-4" /></I>,
   construction: <I><path d="M4 16 16 4" strokeDasharray="2.5 2" /></I>,

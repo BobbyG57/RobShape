@@ -31,15 +31,16 @@ npm run test:kernel   # kernel smoke test in Node (rebuild, shell, boolean, STEP
 | `src/model/` | `document.ts` (all JSON types: tabs, features, instances, mates, groups, imports), `history.ts` (undo), `store.ts` (IndexedDB), `useParts.ts` (Part Studio builds and imported meshes an assembly can use). |
 | `src/kernel/` | `kernel.js` (feature replay, meshing, mate connectors, STEP import; framework-free, also runs in Node), `worker.js`, `client.ts` (one shared worker, cached rebuilds). |
 | `src/viewer/` | Shared three.js `Viewer` (Onshape mouse mapping, view cube, picking hooks via `viewer.interaction`, `overlay` group), `meshObject.ts`. |
-| `src/partstudio/` | `PartStudioEditor.tsx` (toolbars, feature dialogs, picking), `sketcher.ts` (sketch mode), `FeatureList.tsx`. |
+| `src/partstudio/` | `PartStudioEditor.tsx` (toolbars, feature dialogs, picking), `sketcher.ts` (sketch mode UI), `solver.ts` (constraint solver + DOF), `sketchOps.ts` (trim, fillet, offset, mirror, pattern, project), `FeatureList.tsx`. |
 | `src/assembly/` | `AssemblyEditor.tsx` (insert, import, mate dialog, drag, fix, group), `solver.ts` (mate graph solve, UI-free). |
 | `src/ui/` | Shared toolbar, dialog frame and list pieces. |
 | `src/theme/tokens.css` | Palette and design tokens. |
 
 ### Where to extend
-- **New sketch tool or constraint**: `src/partstudio/sketcher.ts` (tool modes, entity types) and the
-  sketch toolbar in `PartStudioEditor.tsx` (`sketchTools`, flip `soon` off). New entity types also need a
-  profile in `sketchProfiles()` in `src/kernel/kernel.js`.
+- **New sketch tool or constraint**: `src/partstudio/sketcher.ts` (tool modes), geometry edits in
+  `sketchOps.ts`, constraint residuals in `solver.ts` (`residualFn`), and the sketch toolbar in
+  `PartStudioEditor.tsx` (`sketchTools`). New entity types also need sampling in `src/kernel/sketchGeom.js`
+  and a profile in `sketchProfiles()` / `drawingOf()` in `src/kernel/kernel.js`.
 - **New part feature**: add its type to `Feature` in `src/model/document.ts`, replay it in `rebuild()` in
   `kernel.js`, and add a toolbar entry plus dialog case in `PartStudioEditor.tsx`.
 - **New mate**: add the type to `MateType`, its motion to `motion()` and `MATE_DOF` in `solver.ts`, and a toolbar entry in `AssemblyEditor.tsx`.

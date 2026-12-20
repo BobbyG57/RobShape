@@ -73,7 +73,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
   const [fade, setFade] = useState(false);
   const [showCons, setShowCons] = useState(true);
   const [skStatus, setSkStatus] = useState<SketchStatus | null>(null);
-  const [sketchUi, setSketchUi] = useState<{ tool: SketchTool; construction: boolean }>({ tool: 'line', construction: false });
+  const [sketchUi, setSketchUi] = useState<{ tool: SketchTool; construction: boolean; conKind?: string | null }>({ tool: 'line', construction: false });
   const [boolField, setBoolField] = useState<'targets' | 'tools'>('targets');
   const [planeVisible, setPlaneVisible] = useState<Record<PlaneName, boolean>>({ Top: true, Front: true, Right: true });
   const sketcher = useRef<Sketcher | null>(null);
@@ -362,7 +362,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
     const s = new Sketcher(viewer, sk.ents, sk.cons, frameMatrix(skFrameRef.current!), {
       onChange: (ents, cons) => setDraft((d) => ({ ...(d as SketchFeature), ents, cons })),
       onHint,
-      onToolChange: (tool, construction) => setSketchUi({ tool, construction }),
+      onToolChange: (tool, construction, conKind) => setSketchUi({ tool, construction, conKind }),
       onStatus: setSkStatus,
     });
     s.setShowConstraints(showConsRef.current);
@@ -646,32 +646,33 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
     ],
     [
       { id: 'line', label: 'Line', icon: 'line', shortcut: 'L', active: sketchUi.tool === 'line', onClick: () => setTool('line') },
-      { id: 'midLine', label: 'Midpoint line', icon: 'midLine', soon: true },
+      { id: 'midLine', label: 'Midpoint line', icon: 'midLine', active: sketchUi.tool === 'midline', onClick: () => setTool('midline') },
       { id: 'rect', label: 'Rectangle', icon: 'rect', shortcut: 'G', active: sketchUi.tool === 'rect', onClick: () => setTool('rect') },
       { id: 'circle', label: 'Circle', icon: 'circle', shortcut: 'C', active: sketchUi.tool === 'circle', onClick: () => setTool('circle') },
-      { id: 'arc', label: 'Arc', icon: 'arc', soon: true },
-      { id: 'spline', label: 'Spline', icon: 'spline', soon: true },
-      { id: 'polygon', label: 'Inscribed polygon', icon: 'polygon', soon: true },
+      { id: 'arc', label: '3-point arc', icon: 'arc', shortcut: 'A', active: sketchUi.tool === 'arc', onClick: () => setTool('arc') },
+      { id: 'tarc', label: 'Tangent arc', icon: 'tangentArc', active: sketchUi.tool === 'tarc', onClick: () => setTool('tarc') },
+      { id: 'spline', label: 'Spline', icon: 'spline', active: sketchUi.tool === 'spline', onClick: () => setTool('spline') },
+      { id: 'polygon', label: 'Inscribed polygon', icon: 'polygon', active: sketchUi.tool === 'polygon', onClick: () => setTool('polygon') },
     ],
     [
       { id: 'construction', label: 'Construction', icon: 'construction', shortcut: 'Q', active: sketchUi.construction, onClick: () => sk?.toggleConstruction() },
-      { id: 'use', label: 'Use / convert', icon: 'use', shortcut: 'U', soon: true },
-      { id: 'sketchFillet', label: 'Sketch fillet', icon: 'sketchFillet', soon: true },
-      { id: 'trim', label: 'Trim', icon: 'trim', shortcut: 'M', soon: true },
-      { id: 'offset', label: 'Offset', icon: 'offset', soon: true },
-      { id: 'mirror', label: 'Mirror', icon: 'mirror', soon: true },
-      { id: 'linearPattern', label: 'Linear pattern', icon: 'linearPattern', soon: true },
+      { id: 'use', label: 'Use / convert', icon: 'use', shortcut: 'U', active: sketchUi.tool === 'use', onClick: () => setTool('use') },
+      { id: 'sketchFillet', label: 'Sketch fillet', icon: 'sketchFillet', active: sketchUi.tool === 'fillet', onClick: () => setTool('fillet') },
+      { id: 'trim', label: 'Trim', icon: 'trim', shortcut: 'M', active: sketchUi.tool === 'trim', onClick: () => setTool('trim') },
+      { id: 'offset', label: 'Offset', icon: 'offset', shortcut: 'O', onClick: () => sk?.offsetSelected() },
+      { id: 'mirror', label: 'Mirror', icon: 'mirror', active: sketchUi.tool === 'mirror', onClick: () => setTool('mirror') },
+      { id: 'linearPattern', label: 'Linear pattern', icon: 'linearPattern', onClick: () => sk?.patternSelected() },
     ],
     [
       { id: 'dim', label: 'Dimension', icon: 'dimension', shortcut: 'D', active: sketchUi.tool === 'dim', onClick: () => setTool('dim') },
     ],
     [
-      { id: 'coincident', label: 'Coincident', icon: 'coincident', shortcut: 'I', soon: true },
-      { id: 'equal', label: 'Equal', icon: 'equal', shortcut: 'E', soon: true },
-      { id: 'horizontal', label: 'Horizontal', icon: 'horizontal', shortcut: 'H', onClick: () => sk?.constrain('h') },
-      { id: 'vertical', label: 'Vertical', icon: 'vertical', shortcut: 'V', onClick: () => sk?.constrain('v') },
-      { id: 'midpoint', label: 'Midpoint', icon: 'midpoint', shortcut: 'Shift+M', soon: true },
-      { id: 'tangent', label: 'Tangent', icon: 'tangent', shortcut: 'T', soon: true },
+      { id: 'coincident', label: 'Coincident', icon: 'coincident', shortcut: 'I', active: sketchUi.conKind === 'coincident', onClick: () => sk?.constrain('coincident') },
+      { id: 'equal', label: 'Equal', icon: 'equal', shortcut: 'E', active: sketchUi.conKind === 'equal', onClick: () => sk?.constrain('equal') },
+      { id: 'horizontal', label: 'Horizontal', icon: 'horizontal', shortcut: 'H', active: sketchUi.conKind === 'h', onClick: () => sk?.constrain('h') },
+      { id: 'vertical', label: 'Vertical', icon: 'vertical', shortcut: 'V', active: sketchUi.conKind === 'v', onClick: () => sk?.constrain('v') },
+      { id: 'midpoint', label: 'Midpoint', icon: 'midpoint', shortcut: 'Shift+M', active: sketchUi.conKind === 'midpoint', onClick: () => sk?.constrain('midpoint') },
+      { id: 'tangent', label: 'Tangent', icon: 'tangent', shortcut: 'T', active: sketchUi.conKind === 'tangent', onClick: () => sk?.constrain('tangent') },
     ],
     [{ id: 'finish', label: 'Finish sketch', icon: 'finish', shortcut: 'Enter', primary: true, onClick: accept }],
   ];

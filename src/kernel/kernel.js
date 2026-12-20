@@ -3,6 +3,7 @@
 // Framework-free. Runs inside worker.js, or directly in Node for tests (see scripts/kernel-test.mjs).
 import * as R from 'replicad';
 import { PLANES } from './planes.js';
+import { arcPoint, entityEnds, sampleEntity, splineBeziers } from './sketchGeom.js';
 
 export { PLANES };
 
@@ -11,6 +12,8 @@ const key = (p) => `${Math.round(p[0] / EPS)},${Math.round(p[1] / EPS)}`;
 
 // ---------- 2D profiles from sketch entities ----------
 // Construction entities (toggled with Q in the sketcher) never make profiles.
+// Closed entities (circle, legacy rect) are profiles on their own; open curves (line, arc, spline)
+// are chained end to end into closed loops.
 export function sketchProfiles(sk) {
   const ents = sk.ents.filter((e) => !e.construction);
   const profiles = [];
@@ -23,40 +26,51 @@ export function sketchProfiles(sk) {
       profiles.push({ kind: 'circle', c: e.c, r: e.r });
     }
   }
-  // chain lines into closed loops
-  const lines = ents.filter((e) => e.t === 'line');
+  const edges = ents.filter((e) => entityEnds(e));
   const adj = new Map();
-  lines.forEach((l, i) => {
-    for (const p of l.p) {
+  edges.forEach((l, i) => {
+    for (const p of entityEnds(l)) {
       const k = key(p);
       if (!adj.has(k)) adj.set(k, []);
       adj.get(k).push(i);
     }
   });
   const used = new Set();
-  for (let i = 0; i < lines.length; i++) {
+  for (let i = 0; i < edges.length; i++) {
     if (used.has(i)) continue;
-    const startKey = key(lines[i].p[0]);
-    const pts = [lines[i].p[0]];
-    const chain = [i];
-    let cur = i, at = lines[i].p[1], ok = false;
-    for (let guard = 0; guard < lines.length + 1; guard++) {
+    const [s0, s1] = entityEnds(edges[i]);
+    const startKey = key(s0);
+    const chain = [{ e: edges[i], rev: false }];
+    const ids = [i];
+    let cur = i, at = s1, ok = key(s1) === startKey;
+    for (let guard = 0; !ok && guard < edges.length + 1; guard++) {
       const k = key(at);
-      if (k === startKey) { ok = true; break; }
-      pts.push(at);
-      const nexts = (adj.get(k) || []).filter((j) => j !== cur && !chain.includes(j));
+      const nexts = (adj.get(k) || []).filter((j) => j !== cur && !ids.includes(j));
       if (nexts.length !== 1) break;
       cur = nexts[0];
-      chain.push(cur);
-      const l = lines[cur];
-      at = key(l.p[0]) === k ? l.p[1] : l.p[0];
+      ids.push(cur);
+      const [a, b] = entityEnds(edges[cur]);
+      const rev = key(a) !== k;
+      chain.push({ e: edges[cur], rev });
+      at = rev ? a : b;
+      if (key(at) === startKey) ok = true;
     }
-    if (ok && pts.length >= 3) {
-      chain.forEach((j) => used.add(j));
-      profiles.push({ kind: 'poly', pts });
+    if (ok && (chain.length >= 2 || chain[0].e.t === 'spline')) {
+      ids.forEach((j) => used.add(j));
+      profiles.push({ kind: 'chain', start: s0, chain });
     }
   }
   return profiles;
+}
+
+function chainPoints(pr) {
+  const out = [];
+  for (const { e, rev } of pr.chain) {
+    const pts = sampleEntity(e, 0.5);
+    if (rev) pts.reverse();
+    out.push(...pts.slice(0, -1));
+  }
+  return out;
 }
 
 function polyOf(pr) {
@@ -65,7 +79,7 @@ function polyOf(pr) {
     const a = (i / 72) * Math.PI * 2;
     return [pr.c[0] + pr.r * Math.cos(a), pr.c[1] + pr.r * Math.sin(a)];
   });
-  return pr.pts;
+  return chainPoints(pr);
 }
 const area = (P) => Math.abs(P.reduce((s, p, i) => { const q = P[(i + 1) % P.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0) / 2);
 function inside(pt, P) {
@@ -80,8 +94,19 @@ function inside(pt, P) {
 function drawingOf(pr) {
   if (pr.kind === 'rect') return R.drawRectangle(pr.x2 - pr.x1, pr.y2 - pr.y1).translate([(pr.x1 + pr.x2) / 2, (pr.y1 + pr.y2) / 2]);
   if (pr.kind === 'circle') return R.drawCircle(pr.r).translate(pr.c);
-  let d = R.draw(pr.pts[0]);
-  for (const p of pr.pts.slice(1)) d = d.lineTo(p);
+  let d = R.draw(pr.start);
+  pr.chain.forEach(({ e, rev }, i) => {
+    const [a, b] = entityEnds(e);
+    const end = rev ? a : b;
+    const last = i === pr.chain.length - 1;
+    if (e.t === 'line') { if (!last) d = d.lineTo(end); }
+    else if (e.t === 'arc') d = d.threePointsArcTo(end, arcPoint(e, 0.5));
+    else if (e.t === 'spline') {
+      let segs = splineBeziers(e.pts);
+      if (rev) segs = segs.reverse().map(([p0, c1, c2, p3]) => [p3, c2, c1, p0]);
+      for (const [, c1, c2, p3] of segs) d = d.cubicBezierCurveTo(p3, c1, c2);
+    }
+  });
   return d.close();
 }
 

@@ -1,6 +1,9 @@
 // Sketch editing on a plane. Owns the viewport's left-button input while a sketch is open;
 // the Part Studio passes changes on.
-// Tools: select (drag points, lines, circle rims), line, rectangle, circle, dimension; Q toggles construction.
+// Tools: select, line, midpoint line, rectangle, circle, 3-point arc, tangent arc, spline, inscribed polygon,
+// dimension, trim, sketch fillet, mirror, use (project model edges); offset and linear pattern act on the
+// selection; constraint tools (coincident, equal, tangent, midpoint, H, V) act on the selection or picks.
+// Q toggles construction.
 // Onshape-style inference: while drawing or dragging, the cursor snaps to points, midpoints, curves and
 // horizontal/vertical alignments, and those snaps become constraints that the solver (solver.ts) keeps.
 import * as THREE from 'three';
@@ -9,9 +12,14 @@ import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import type { PtRef, SketchConstraint, SketchEntity, Vec2 } from '../model/document';
 import type { Viewer } from '../viewer/Viewer';
-import { ORIGIN, analyzeDof, coincidentGroup, point, pruneConstraints, rectLines, refKey, sameRef, solve, upgradeSketch } from './solver';
+import { COLORS as VIEW_COLORS } from '../viewer/Viewer';
+import { ORIGIN, analyzeDof, coincidentGroup, entityRefs, point, pruneConstraints, rectLines, refKey, sameRef, solve, upgradeSketch } from './solver';
+import { arcInfo, inSweep, sampleEntity } from '../kernel/sketchGeom.js';
+import * as ops from './sketchOps';
 
-export type SketchTool = 'select' | 'line' | 'rect' | 'circle' | 'dim';
+export type SketchTool =
+  | 'select' | 'line' | 'midline' | 'rect' | 'circle' | 'arc' | 'tarc' | 'spline' | 'polygon'
+  | 'dim' | 'trim' | 'fillet' | 'mirror' | 'use' | 'con';
 
 export const SKETCH_COLORS = { sketch: 0x2b6fdb, construction: 0x7a8594, hover: 0x9dbdf3, select: 0xe0a100, node: 0x1b2a3d, plane: 0x2b6fdb, dim: 0x26364a, defined: 0x111a26, selectLine: 0xc77d00 };
 
@@ -23,16 +31,7 @@ const dist = (a: Vec2, b: Vec2) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const fmt = (v: number) => String(+(+v).toFixed(3));
 
 export function entityPoints(e: SketchEntity): Vec2[] {
-  if (e.t === 'line') return [e.p![0], e.p![1]];
-  if (e.t === 'rect') {
-    const [[a, b], [c, d]] = e.p!;
-    return [[a, b], [c, b], [c, d], [a, d], [a, b]];
-  }
-  if (e.t === 'circle') return Array.from({ length: 97 }, (_, i) => {
-    const t = (i / 96) * Math.PI * 2;
-    return [e.c![0] + e.r! * Math.cos(t), e.c![1] + e.r! * Math.sin(t)] as Vec2;
-  });
-  return [];
+  return sampleEntity(e);
 }
 
 /** A fat line for an entity, in sketch-plane coordinates. `faint` is for sketches shown outside sketch mode. */
@@ -52,6 +51,15 @@ export function entityLine(e: SketchEntity, color: number, faint = false, width?
   });
   const l = new Line2(geo, m);
   if (e.construction) l.computeLineDistances();
+  l.renderOrder = 5;
+  return l;
+}
+
+/** A fat polyline (previews). */
+function polyLine(pts: Vec2[], color: number, width: number) {
+  const geo = new LineGeometry();
+  geo.setPositions(pts.flatMap(([x, y]) => [x, y, 0.01]));
+  const l = new Line2(geo, new LineMaterial({ color, linewidth: width, transparent: true, depthTest: false }));
   l.renderOrder = 5;
   return l;
 }
@@ -77,16 +85,22 @@ const ICONS: Record<string, string> = {
   coincident: '<svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="3.2" class="f"/><circle cx="6" cy="6" r="5" stroke-width="1.2"/></svg>',
   midpoint: '<svg viewBox="0 0 12 12"><path d="M1 8h10" stroke-width="1.4"/><path d="M6 2.5l2.6 4H3.4z" class="f"/></svg>',
   onCurve: '<svg viewBox="0 0 12 12"><path d="M1.5 10.5a9 9 0 0 1 9-9" stroke-width="1.4"/><circle cx="4.7" cy="4.7" r="2" class="f"/></svg>',
+  equal: '<svg viewBox="0 0 12 12"><path d="M2 4h8M2 8h8" stroke-width="1.6"/></svg>',
+  tangent: '<svg viewBox="0 0 12 12"><circle cx="6" cy="7" r="3.4" stroke-width="1.3"/><path d="M1 3.6h10" stroke-width="1.4"/></svg>',
+  symmetric: '<svg viewBox="0 0 12 12"><path d="M6 1v10" stroke-width="1" stroke-dasharray="1.5 1.2"/><path d="M1.5 4l2.5 2-2.5 2zM10.5 4L8 6l2.5 2z" class="f"/></svg>',
 };
-const CON_TITLE: Record<string, string> = { h: 'Horizontal', v: 'Vertical', coincident: 'Coincident', midpoint: 'Midpoint', onCurve: 'Coincident (on curve)' };
+const CON_TITLE: Record<string, string> = {
+  h: 'Horizontal', v: 'Vertical', coincident: 'Coincident', midpoint: 'Midpoint', onCurve: 'Coincident (on curve)',
+  equal: 'Equal', tangent: 'Tangent', symmetric: 'Symmetric',
+};
 
 interface Vertex { r: PtRef; p: Vec2 }
 type Snap = { t: 'coincident'; r: PtRef } | { t: 'midpoint'; e: string } | { t: 'onCurve'; e: string };
 interface Inference { p: Vec2; snap?: Snap; axis?: 'h' | 'v'; guides: [Vec2, Vec2][] }
 
 type Drag =
-  | { kind: 'pt'; r: PtRef; group: Set<string>; moved: boolean; inf?: Inference }
-  | { kind: 'line'; e: SketchEntity; at: Vec2; orig: [Vec2, Vec2]; moved: boolean }
+  | { kind: 'pt'; r: PtRef; group: Set<string>; moved: boolean; inf?: Inference; additive?: boolean }
+  | { kind: 'ent'; e: SketchEntity; at: Vec2; refs: PtRef[]; orig: Vec2[]; moved: boolean }
   | { kind: 'rim'; e: SketchEntity; moved: boolean }
   | { kind: 'box'; from: Vec2; client: [number, number]; to: Vec2; moved: boolean; additive: boolean; crossing?: boolean };
 
@@ -101,6 +115,10 @@ function segFoot(p: Vec2, a: Vec2, b: Vec2, clamp: boolean): Vec2 {
 }
 function entityDist(e: SketchEntity, p: Vec2) {
   if (e.t === 'circle') return Math.abs(dist(p, e.c!) - e.r!);
+  if (e.t === 'arc') {
+    const { r } = arcInfo(e);
+    return inSweep(e, Math.atan2(p[1] - e.c![1], p[0] - e.c![0])) ? Math.abs(dist(p, e.c!) - r) : Math.min(dist(p, e.p![0]), dist(p, e.p![1]));
+  }
   const pts = entityPoints(e);
   let d = Infinity;
   for (let i = 0; i < pts.length - 1; i++) d = Math.min(d, segDist(p, pts[i], pts[i + 1]));
@@ -124,7 +142,7 @@ export interface SketcherCallbacks {
   /** Entities or constraints changed. `final` is false while dragging. */
   onChange(ents: SketchEntity[], cons: SketchConstraint[], final: boolean): void;
   onHint(text: string): void;
-  onToolChange(tool: SketchTool, construction: boolean): void;
+  onToolChange(tool: SketchTool, construction: boolean, conKind: string | null): void;
   /** Constraint status and selection, for the sketch banner. dof = 0 means fully defined. */
   onStatus?(s: SketchStatus): void;
 }
@@ -132,6 +150,8 @@ export interface SketcherCallbacks {
 export interface SketchStatus {
   dof: number;
   selected: number;
+  /** sides of the inscribed polygon tool */
+  sides: number;
 }
 
 export class Sketcher {
@@ -142,8 +162,20 @@ export class Sketcher {
   private group = new THREE.Group();
   private planeGroup = new THREE.Group();
   private preview: SketchEntity | null = null;
+  private previewPoly: Vec2[] | null = null;
   private inference: Inference | null = null;
-  private drawState: { from: Vec2; start: Vec2; startInf: Inference; chainRef?: PtRef; chainStart?: PtRef } | null = null;
+  private drawState: {
+    from: Vec2; start: Vec2; startInf: Inference; chainRef?: PtRef; chainStart?: PtRef;
+    /** 3-point arc: the end point once placed */ end?: Vec2; endInf?: Inference;
+    /** spline: points so far */ pts?: Vec2[]; infs?: Inference[];
+    /** tangent arc: the curve end it leaves from, and its direction */ startRef?: PtRef; tangent?: Vec2; fromEnt?: string;
+  } | null = null;
+  private selPts = new Set<string>();
+  sides = 6;
+  private filletRadius = 0;
+  private mirrorAxis: string | null = null;
+  private conKind: ops.ConstraintKind | null = null;
+  private hoverEdge: THREE.LineSegments | null = null;
   private drag: Drag | null = null;
   private dof: { dof: number; free: Set<string> } = { dof: 0, free: new Set() };
   private showConstraints = true;
@@ -192,6 +224,7 @@ export class Sketcher {
       hover: (e) => this.move(e),
       up: () => this.up(),
       click: () => true,
+      dblclick: () => { if (this.tool === 'spline') { this.finishSpline(); this.hint(); } },
       leave: () => { this.setHover(null); this.inferEl.hidden = true; },
     };
     window.addEventListener('keydown', this.onKey);
@@ -225,14 +258,18 @@ export class Sketcher {
   }
 
   setTool(t: SketchTool) {
+    if (this.tool === 'spline' && t !== 'spline') this.finishSpline();
     this.tool = t;
+    if (t !== 'con') this.conKind = null;
+    if (t !== 'mirror') this.mirrorAxis = null;
+    this.paintEdge(null);
     this.drawState = null;
-    this.preview = null;
+    this.preview = null; this.previewPoly = null;
     this.inference = null;
     this.live.hidden = true;
     this.inferEl.hidden = true;
     this.viewer.setCursor(t === 'select' ? '' : 'crosshair');
-    this.cb.onToolChange(t, this.construction);
+    this.cb.onToolChange(t, this.construction, this.conKind);
     this.hint();
     this.render();
   }
@@ -246,21 +283,78 @@ export class Sketcher {
       this.changed(true);
     } else {
       this.construction = !this.construction;
-      this.cb.onToolChange(this.tool, this.construction);
+      this.cb.onToolChange(this.tool, this.construction, this.conKind);
     }
   }
 
-  /** H / V on the selected lines. */
-  constrain(t: 'h' | 'v') {
-    const lines = this.ents.filter((e) => this.selected.has(e.id) && e.t === 'line');
-    if (!lines.length) {
-      this.cb.onHint(`Select one or more lines first, then press ${t.toUpperCase()}.`);
-      return;
+  /**
+   * A constraint tool (I, E, T, Shift+M, H, V). With a fitting selection it applies at once; otherwise it
+   * becomes the active tool and each click adds to the selection until the constraint can be made.
+   */
+  constrain(kind: ops.ConstraintKind) {
+    if (this.tryConstraint(kind)) return;
+    this.setTool('con');
+    this.conKind = kind;
+    this.cb.onToolChange('con', this.construction, kind);
+    this.hint();
+  }
+
+  private selectedPts(): PtRef[] {
+    return [...this.selPts].map((k) => { const i = k.lastIndexOf(':'); return { e: k.slice(0, i), k: k.slice(i + 1) }; });
+  }
+
+  private tryConstraint(kind: ops.ConstraintKind) {
+    const made = ops.constraintFor(kind, this.ents, [...this.selected].filter((id) => this.ents.some((e) => e.id === id)), this.selectedPts(), this.cons);
+    if (!made) return false;
+    if (kind === 'h' || kind === 'v') {
+      const ids = new Set(made.map((c) => (c as { e: string }).e));
+      this.cons = this.cons.filter((c) => !((c.t === 'h' || c.t === 'v') && ids.has(c.e)));
     }
-    for (const l of lines) {
-      this.cons = this.cons.filter((c) => !((c.t === 'h' || c.t === 'v') && c.e === l.id));
-      this.cons.push({ id: uid(), t, e: l.id });
-    }
+    this.cons.push(...made);
+    solve(this.ents, this.cons);
+    this.selected.clear();
+    this.selPts.clear();
+    this.changed(true);
+    return true;
+  }
+
+  // ---------- selection actions: offset, linear pattern ----------
+  private selectedEnts() {
+    return this.ents.filter((e) => this.selected.has(e.id));
+  }
+
+  offsetSelected(anchor?: { clientX: number; clientY: number }) {
+    const ids = this.selectedEnts().filter((e) => e.t === 'line' || e.t === 'arc' || e.t === 'circle').map((e) => e.id);
+    if (!ids.length) { this.cb.onHint('Select the lines, arcs or circles to offset first, then press Offset (O).'); return; }
+    this.openForm(anchor, 'Offset', [['d', 'Distance', 5]], (v) => {
+      const r = ops.offset(this.ents, ids, v.d);
+      this.ents.push(...r.ents);
+      this.cons.push(...r.cons);
+      this.selected = new Set(r.ents.map((e) => e.id));
+      this.changed(true);
+    }, 'Positive goes outward on closed shapes; use a negative distance for inward.');
+  }
+
+  patternSelected(anchor?: { clientX: number; clientY: number }) {
+    const ids = this.selectedEnts().map((e) => e.id);
+    if (!ids.length) { this.cb.onHint('Select what to pattern first, then press Linear pattern.'); return; }
+    this.openForm(anchor, 'Linear pattern', [['n', 'Count', 3], ['dx', 'Step X', 20], ['dy', 'Step Y', 0]], (v) => {
+      const n = Math.max(2, Math.round(v.n));
+      const r = ops.pattern(this.ents, this.cons, ids, n, v.dx, v.dy);
+      this.ents.push(...r.ents);
+      this.cons.push(...r.cons);
+      this.changed(true);
+    }, 'Count includes the original. Copies keep equal sizes.');
+  }
+
+  private finishSpline() {
+    const ds = this.drawState;
+    if (!ds?.pts || ds.pts.length < 2) return;
+    const sp: SketchEntity = { id: uid(), t: 'spline', pts: ds.pts.map((p) => [p[0], p[1]] as Vec2), ...(this.construction ? { construction: true } : {}) };
+    this.ents.push(sp);
+    ds.infs!.forEach((inf, i) => this.addSnap({ e: sp.id, k: 's' + i }, inf));
+    this.drawState = null;
+    this.preview = null; this.previewPoly = null;
     solve(this.ents, this.cons);
     this.changed(true);
   }
@@ -276,7 +370,7 @@ export class Sketcher {
   }
 
   private status() {
-    this.cb.onStatus?.({ dof: this.dof.dof, selected: this.ents.filter((e) => this.selected.has(e.id)).length });
+    this.cb.onStatus?.({ dof: this.dof.dof, selected: this.ents.filter((e) => this.selected.has(e.id)).length + this.selPts.size, sides: this.sides });
   }
 
   deleteSelected() {
@@ -284,6 +378,7 @@ export class Sketcher {
     this.ents = this.ents.filter((e) => !this.selected.has(e.id));
     this.cons = pruneConstraints(this.ents, this.cons.filter((c) => !this.selected.has(c.id)));
     this.selected.clear();
+    this.selPts.clear();
     this.changed(true);
   }
 
@@ -293,10 +388,20 @@ export class Sketcher {
     if (t.closest('input, select, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.toLowerCase();
     if (k === 'escape') {
-      if (this.drawState) { this.drawState = null; this.preview = null; this.inference = null; this.live.hidden = true; this.inferEl.hidden = true; this.hint(); this.render(); }
+      if (this.tool === 'spline' && this.drawState) { this.finishSpline(); this.hint(); }
+      else if (this.drawState) { this.drawState = null; this.preview = null; this.previewPoly = null; this.inference = null; this.live.hidden = true; this.inferEl.hidden = true; this.hint(); this.render(); }
       else if (this.tool !== 'select') this.setTool('select');
-      else { this.selected.clear(); this.render(); this.status(); }
-    } else if (k === 'l') this.setTool('line');
+      else { this.selected.clear(); this.selPts.clear(); this.render(); this.status(); }
+    } else if (k === 'm' && e.shiftKey) this.constrain('midpoint');
+    else if (k === 'l') this.setTool('line');
+    else if (k === 'a') this.setTool('arc');
+    else if (k === 'm') this.setTool('trim');
+    else if (k === 'u') this.setTool('use');
+    else if (k === 'o') this.offsetSelected();
+    else if (k === 'i') this.constrain('coincident');
+    else if (k === 'e') this.constrain('equal');
+    else if (k === 't') this.constrain('tangent');
+    else if ((k === '[' || k === ']') && this.tool === 'polygon') { this.sides = Math.max(3, Math.min(24, this.sides + (k === ']' ? 1 : -1))); this.hint(); this.status(); }
     else if (k === 'g' || k === 'r') this.setTool('rect');
     else if (k === 'c') this.setTool('circle');
     else if (k === 'd') this.setTool('dim');
@@ -322,10 +427,7 @@ export class Sketcher {
 
   private vertices(): Vertex[] {
     const out: Vertex[] = [{ r: ORIGIN, p: [0, 0] }];
-    for (const e of this.ents) {
-      if (e.t === 'line') e.p!.forEach((p, i) => out.push({ r: { e: e.id, k: i ? 'p1' : 'p0' }, p }));
-      if (e.t === 'circle') out.push({ r: { e: e.id, k: 'c' }, p: e.c! });
-    }
+    for (const e of this.ents) for (const r of entityRefs(e)) out.push({ r, p: point(this.ents, r)! });
     return out;
   }
 
@@ -355,10 +457,17 @@ export class Sketcher {
     }
     if (curve) {
       let p: Vec2;
-      if (curve.t === 'circle') {
-        const c = curve.c!, d = dist(raw, c) || 1;
-        p = [c[0] + ((raw[0] - c[0]) / d) * curve.r!, c[1] + ((raw[1] - c[1]) / d) * curve.r!];
-      } else p = segFoot(raw, curve.p![0], curve.p![1], true);
+      if (curve.t === 'circle' || curve.t === 'arc') {
+        const c = curve.c!, d = dist(raw, c) || 1, r = curve.t === 'arc' ? arcInfo(curve).r : curve.r!;
+        p = [c[0] + ((raw[0] - c[0]) / d) * r, c[1] + ((raw[1] - c[1]) / d) * r];
+      } else if (curve.t === 'line') p = segFoot(raw, curve.p![0], curve.p![1], true);
+      else {
+        const pts = sampleEntity(curve, 2);
+        p = pts[0];
+        let bd2 = Infinity;
+        for (let i = 0; i < pts.length - 1; i++) { const f = segFoot(raw, pts[i], pts[i + 1], true), dd = dist(f, raw); if (dd < bd2) { bd2 = dd; p = f; } }
+        return { p, guides: [] }; // splines snap but take no constraint
+      }
       return { p, snap: { t: 'onCurve', e: curve.id }, guides: [] };
     }
 
@@ -422,17 +531,20 @@ export class Sketcher {
       const v = this.pickVertex(raw);
       if (v) {
         const group = coincidentGroup(this.cons, v.r);
-        if (group.some((g) => g.e === 'origin')) return false; // points on the origin stay put
-        this.drag = { kind: 'pt', r: v.r, group: new Set(group.map(refKey)), moved: false };
+        // drag the point; a click without moving selects it (for coincident, midpoint...)
+        this.drag = { kind: 'pt', r: v.r, group: new Set(group.map(refKey)), moved: false, additive: ev.shiftKey } as Drag;
         return true;
       }
       const e = this.pickEntity(raw);
-      if (!ev.shiftKey) this.selected.clear();
+      if (!ev.shiftKey) { this.selected.clear(); this.selPts.clear(); }
       if (e) {
         if (this.selected.has(e.id) && ev.shiftKey) this.selected.delete(e.id);
         else this.selected.add(e.id);
-        if (e.t === 'line') this.drag = { kind: 'line', e, at: raw, orig: [[...e.p![0]], [...e.p![1]]], moved: false };
-        if (e.t === 'circle') this.drag = { kind: 'rim', e, moved: false };
+        if (!e.fixed && e.t === 'circle') this.drag = { kind: 'rim', e, moved: false };
+        else if (!e.fixed && e.t !== 'rect') {
+          const refs = entityRefs(e);
+          this.drag = { kind: 'ent', e, at: raw, refs, orig: refs.map((r) => [...point(this.ents, r)!] as Vec2), moved: false };
+        }
       } else this.drag = { kind: 'box', from: raw, to: raw, client: [ev.clientX, ev.clientY], moved: false, additive: ev.shiftKey };
       this.render();
       this.status();
@@ -443,10 +555,87 @@ export class Sketcher {
       if (e) this.openDimEditor(e, ev);
       return false;
     }
+    if (this.tool === 'con') {
+      const v = this.pickVertex(raw);
+      const e = v ? null : this.pickEntity(raw);
+      if (v) { const k = refKey(v.r); if (this.selPts.has(k)) this.selPts.delete(k); else this.selPts.add(k); }
+      else if (e) { if (this.selected.has(e.id)) this.selected.delete(e.id); else this.selected.add(e.id); }
+      if (this.conKind && !this.tryConstraint(this.conKind)) { this.render(); this.status(); }
+      return false;
+    }
+    if (this.tool === 'trim') {
+      const e = this.pickEntity(raw);
+      if (!e) return false;
+      const r = ops.trim(this.ents, this.cons, e.id, raw);
+      if (typeof r === 'string') { this.cb.onHint(r); return false; }
+      this.ents = r.ents;
+      this.cons = pruneConstraints(r.ents, r.cons);
+      solve(this.ents, this.cons);
+      this.hover = null;
+      this.changed(true);
+      return false;
+    }
+    if (this.tool === 'fillet') {
+      const v = this.pickVertex(raw);
+      if (!v) return false;
+      const lines = this.ents.filter((e) => e.t === 'line' && !e.construction && e.p!.some((p) => dist(p, v.p) < 1e-6));
+      const shortest = Math.min(...lines.map((l) => dist(l.p![0], l.p![1])));
+      const r0 = this.filletRadius || +niceStep(Math.max(0.1, shortest * 0.15)).toFixed(6);
+      const res = ops.fillet(this.ents, this.cons, v.r, r0);
+      if (typeof res === 'string') { this.cb.onHint(res); return false; }
+      this.ents = res.ents;
+      this.cons = res.cons;
+      solve(this.ents, this.cons);
+      this.changed(true);
+      const arc = this.ents.find((e) => e.id === res.arc.id)!;
+      this.openDimEditor(arc, ev, 'dr', (r) => { this.filletRadius = r; });
+      return false;
+    }
+    if (this.tool === 'mirror') {
+      const e = this.pickEntity(raw);
+      if (!e) return false;
+      if (!this.mirrorAxis) {
+        if (e.t !== 'line') { this.cb.onHint('Pick a line to mirror about.'); return false; }
+        this.mirrorAxis = e.id;
+        this.hint();
+        this.render();
+        return false;
+      }
+      const m = ops.mirror(this.ents, this.mirrorAxis, e.id);
+      if (!m) return false;
+      this.ents.push(m.ent);
+      this.cons.push(...m.cons);
+      solve(this.ents, this.cons);
+      this.changed(true);
+      return false;
+    }
+    if (this.tool === 'use') {
+      this.useEdge(ev);
+      return false;
+    }
     const inf = this.infer(raw, this.drawState?.from);
     const s = inf.p;
+    if (this.tool === 'spline') {
+      if (!this.drawState) this.drawState = { from: s, start: s, startInf: inf, pts: [s], infs: [inf] };
+      else if (dist(s, this.drawState.from) > 1e-6) {
+        this.drawState.pts!.push(s);
+        this.drawState.infs!.push(inf);
+        this.drawState.from = s;
+        if (inf.snap?.t === 'coincident' && this.drawState.pts!.length > 2) this.finishSpline(); // ends on a point
+      }
+      this.hint();
+      this.render();
+      return false;
+    }
     if (!this.drawState) {
-      this.drawState = { from: s, start: s, startInf: inf };
+      if (this.tool === 'tarc') {
+        // must start on the end of a line or arc, and leaves along it
+        const r = inf.snap?.t === 'coincident' ? inf.snap.r : null;
+        const ent = r && this.ents.find((e) => e.id === r.e);
+        const t = ent && r && (r.k === 'p0' || r.k === 'p1') ? ops.tangentAt(ent, r.k) : null;
+        if (!t || !r) { this.cb.onHint('Start a tangent arc on the end of a line or arc.'); return false; }
+        this.drawState = { from: s, start: s, startInf: inf, startRef: r, tangent: t, fromEnt: ent!.id };
+      } else this.drawState = { from: s, start: s, startInf: inf };
       this.hint();
       return false;
     }
@@ -473,6 +662,42 @@ export class Sketcher {
       this.addSnap({ e: r.ents[0].id, k: 'p0' }, this.drawState.startInf);
       this.addSnap({ e: r.ents[1].id, k: 'p1' }, inf);
       this.drawState = null;
+    } else if (this.tool === 'midline') {
+      // first click is the middle; the line runs symmetrically to the cursor
+      const l: SketchEntity = { id: uid(), t: 'line', p: [[2 * a[0] - s[0], 2 * a[1] - s[1]], [s[0], s[1]]], ...base };
+      this.ents.push(l);
+      const si = this.drawState.startInf.snap;
+      if (si?.t === 'coincident') this.cons.push({ id: uid(), t: 'midpoint', a: si.r, e: l.id });
+      this.addSnap({ e: l.id, k: 'p1' }, inf);
+      if (inf.axis) this.cons.push({ id: uid(), t: inf.axis, e: l.id });
+      this.drawState = null;
+    } else if (this.tool === 'polygon') {
+      const r = ops.polygon(a, s, this.sides, this.construction);
+      this.ents.push(...r.ents);
+      this.cons.push(...r.cons);
+      this.addSnap({ e: r.circle.id, k: 'c' }, this.drawState.startInf);
+      this.drawState = null;
+    } else if (this.tool === 'arc') {
+      if (!this.drawState.end) { this.drawState.end = s; this.drawState.endInf = inf; this.hint(); return false; }
+      const arc = ops.arcThrough(this.drawState.start, this.drawState.end, s);
+      if (!arc) return false;
+      if (this.construction) arc.construction = true;
+      this.ents.push(arc);
+      const startKey = dist(arc.p![0], this.drawState.start) < 1e-9 ? 'p0' : 'p1';
+      this.addSnap({ e: arc.id, k: startKey }, this.drawState.startInf);
+      this.addSnap({ e: arc.id, k: startKey === 'p0' ? 'p1' : 'p0' }, this.drawState.endInf);
+      this.drawState = null;
+    } else if (this.tool === 'tarc') {
+      const ta = ops.tangentArc(a, this.drawState.tangent!, s);
+      if (!ta) return false;
+      if (this.construction) ta.arc.construction = true;
+      this.ents.push(ta.arc);
+      const startRef: PtRef = { e: ta.arc.id, k: ta.startKey }, endRef: PtRef = { e: ta.arc.id, k: ta.startKey === 'p0' ? 'p1' : 'p0' };
+      this.cons.push({ id: uid(), t: 'coincident', a: startRef, b: this.drawState.startRef! }, { id: uid(), t: 'tangent', e: this.drawState.fromEnt!, f: ta.arc.id });
+      this.addSnap(endRef, inf);
+      // keep going: the next tangent arc leaves from this one's end
+      const t = ops.tangentAt(ta.arc, endRef.k);
+      this.drawState = t ? { from: s, start: s, startInf: inf, startRef: endRef, tangent: t, fromEnt: ta.arc.id } : null;
     } else if (this.tool === 'circle') {
       const c: SketchEntity = { id: uid(), t: 'circle', c: [a[0], a[1]], r: +dist(a, s).toFixed(6), ...base };
       this.ents.push(c);
@@ -481,7 +706,7 @@ export class Sketcher {
       this.drawState = null;
     }
     solve(this.ents, this.cons);
-    this.preview = null;
+    this.preview = null; this.previewPoly = null;
     this.inference = null;
     this.live.hidden = true;
     this.inferEl.hidden = true;
@@ -517,12 +742,10 @@ export class Sketcher {
         d.inf = inf;
         this.inference = inf;
         this.showInfer(ev, inf);
-      } else if (d.kind === 'line') {
+      } else if (d.kind === 'ent') {
         const dx = raw[0] - d.at[0], dy = raw[1] - d.at[1];
-        const [a, b] = d.e.p!;
-        a[0] = d.orig[0][0] + dx; a[1] = d.orig[0][1] + dy;
-        b[0] = d.orig[1][0] + dx; b[1] = d.orig[1][1] + dy;
-        solve(this.ents, this.cons, new Set([d.e.id + ':p0', d.e.id + ':p1']));
+        d.refs.forEach((r, i) => { const p = point(this.ents, r)!; p[0] = d.orig[i][0] + dx; p[1] = d.orig[i][1] + dy; });
+        solve(this.ents, this.cons, new Set(d.refs.map(refKey)));
       } else {
         if (d.e.dd! > 0) return; // diameter is driven by its dimension
         d.e.r = Math.max(1e-3, dist(raw, d.e.c!));
@@ -532,10 +755,16 @@ export class Sketcher {
       this.changed(false);
       return;
     }
-    if (this.tool === 'select' || this.tool === 'dim') {
-      const v = this.tool === 'select' ? this.pickVertex(raw) : null;
-      const e = v ? null : this.pickEntity(raw);
-      this.viewer.setCursor(v ? 'move' : e ? 'pointer' : this.tool === 'dim' ? 'crosshair' : '');
+    if (this.tool === 'use') {
+      this.paintEdge(this.pickModelEdge(ev));
+      this.viewer.setCursor(this.hoverEdge ? 'pointer' : 'crosshair');
+      return;
+    }
+    if (this.tool === 'select' || this.tool === 'dim' || this.tool === 'trim' || this.tool === 'fillet' || this.tool === 'mirror' || this.tool === 'con') {
+      const wantsVertex = this.tool === 'select' || this.tool === 'fillet' || this.tool === 'con';
+      const v = wantsVertex ? this.pickVertex(raw) : null;
+      const e = v || this.tool === 'fillet' ? null : this.pickEntity(raw);
+      this.viewer.setCursor(v ? (this.tool === 'select' ? 'move' : 'pointer') : e ? 'pointer' : this.tool === 'select' ? '' : 'crosshair');
       this.hoverVertex = v ? refKey(v.r) : null;
       this.setHover(e ? e.id : null, true);
       return;
@@ -549,9 +778,20 @@ export class Sketcher {
       if (this.tool === 'line') this.preview = { id: 'preview', t: 'line', p: [a, s], construction: c };
       if (this.tool === 'rect') this.preview = { id: 'preview', t: 'rect', p: [a, s], construction: c };
       if (this.tool === 'circle') this.preview = { id: 'preview', t: 'circle', c: a, r: dist(a, s), construction: c };
+      if (this.tool === 'midline') this.preview = { id: 'preview', t: 'line', p: [[2 * a[0] - s[0], 2 * a[1] - s[1]], s], construction: c };
+      if (this.tool === 'polygon') { this.preview = null; this.previewPoly = null; this.previewPoly = this.polyPreview(a, s); }
+      if (this.tool === 'arc') this.preview = this.drawState.end ? ops.arcThrough(this.drawState.start, this.drawState.end, s) : { id: 'preview', t: 'line', p: [a, s], construction: c };
+      if (this.tool === 'tarc') this.preview = ops.tangentArc(a, this.drawState.tangent!, s)?.arc ?? null;
+      if (this.tool === 'spline') this.preview = this.drawState.pts!.length >= 1 ? { id: 'preview', t: 'spline', pts: [...this.drawState.pts!, s], construction: c } : null;
       this.showLive(ev);
     }
     this.render();
+  }
+
+  /** Corners of the polygon being placed, closed. */
+  private polyPreview(c: Vec2, s: Vec2): Vec2[] {
+    const r = dist(c, s), a0 = Math.atan2(s[1] - c[1], s[0] - c[0]), n = this.sides;
+    return Array.from({ length: n + 1 }, (_, i) => [c[0] + r * Math.cos(a0 + (i * 2 * Math.PI) / n), c[1] + r * Math.sin(a0 + (i * 2 * Math.PI) / n)] as Vec2);
   }
 
   private up() {
@@ -582,7 +822,17 @@ export class Sketcher {
       this.status();
       return;
     }
-    if (!d.moved) return;
+    if (!d.moved) {
+      if (d.kind === 'pt') {
+        // a click on a point selects it
+        const k = refKey(d.r);
+        if (!d.additive) { this.selected.clear(); this.selPts.clear(); }
+        if (this.selPts.has(k)) this.selPts.delete(k); else this.selPts.add(k);
+        this.render();
+        this.status();
+      }
+      return;
+    }
     if (d.kind === 'pt' && d.inf?.snap) {
       this.addSnap(d.r, d.inf);
       solve(this.ents, this.cons, new Set([refKey(d.r)]));
@@ -609,20 +859,41 @@ export class Sketcher {
     const e = this.preview;
     if (!e) return;
     this.live.hidden = false;
+    if (e.t === 'spline') { this.live.hidden = true; return; }
     this.live.textContent = e.t === 'line' ? `${dist(e.p![0], e.p![1]).toFixed(2)} mm`
       : e.t === 'rect' ? `${Math.abs(e.p![1][0] - e.p![0][0]).toFixed(2)} × ${Math.abs(e.p![1][1] - e.p![0][1]).toFixed(2)} mm`
+      : e.t === 'arc' ? `R ${arcInfo(e).r.toFixed(2)} mm`
       : `⌀ ${(e.r! * 2).toFixed(2)} mm`;
     const r = this.viewer.renderer.domElement.getBoundingClientRect();
     this.live.style.transform = `translate(${ev.clientX - r.left + 14}px, ${ev.clientY - r.top + 14}px)`;
   }
 
   private hint() {
+    const ds = this.drawState;
+    const con: Record<ops.ConstraintKind, string> = {
+      coincident: 'Coincident: pick two points, or a point and a curve, or two circles (concentric).',
+      midpoint: 'Midpoint: pick a point and a line.',
+      equal: 'Equal: pick two or more lines, or two or more circles / arcs.',
+      tangent: 'Tangent: pick a line and an arc or circle, or two arcs / circles.',
+      h: 'Horizontal: pick lines.',
+      v: 'Vertical: pick lines.',
+    };
     const h: Record<SketchTool, string> = {
-      select: 'Drag points, lines or circles. Select lines and press H or V to constrain. Q toggles construction, Delete removes.',
-      line: this.drawState ? 'Click the next point. Snaps to points, midpoints and edges; H/V show when level. Click the first point to close, Esc to stop.' : 'Click the start point.',
-      rect: this.drawState ? 'Click the opposite corner.' : 'Click the first corner.',
-      circle: this.drawState ? 'Click to set the radius.' : 'Click the centre.',
-      dim: 'Click a line or circle to set its size.',
+      select: 'Drag points, lines or circles; drag a box to select. I coincident, E equal, T tangent, Shift+M midpoint, H / V. Q construction, Delete removes.',
+      line: ds ? 'Click the next point. Snaps to points, midpoints and edges; H/V show when level. Click the first point to close, Esc to stop.' : 'Click the start point.',
+      midline: ds ? 'Click an end; the line runs the same length the other way.' : 'Click the midpoint.',
+      rect: ds ? 'Click the opposite corner.' : 'Click the first corner.',
+      circle: ds ? 'Click to set the radius.' : 'Click the centre.',
+      arc: !ds ? 'Click the start of the arc.' : !ds.end ? 'Click the end of the arc.' : 'Click a point the arc passes through.',
+      tarc: ds ? 'Click the end of the arc; keep clicking to chain tangent arcs, Esc to stop.' : 'Click the end of a line or arc to start a tangent arc.',
+      spline: ds ? 'Click more points. Double-click or Esc to finish; ending on a point finishes too.' : 'Click the first point of the spline.',
+      polygon: (ds ? 'Click a corner.' : 'Click the centre.') + ` ${this.sides} sides ([ and ] change it).`,
+      dim: 'Click a line, circle or arc to size it.',
+      trim: 'Click the piece of a line, arc or circle to cut away (back to where it crosses something).',
+      fillet: 'Click a corner where two lines meet, then type the radius.',
+      mirror: this.mirrorAxis ? 'Click what to mirror. Esc when done.' : 'Click the line to mirror about.',
+      use: 'Click edges of a part to bring them into the sketch (fixed in place).',
+      con: this.conKind ? con[this.conKind] : '',
     };
     this.cb.onHint(h[this.tool]);
   }
@@ -683,6 +954,9 @@ export class Sketcher {
       this.group.add(entityLine(e, sel ? SKETCH_COLORS.selectLine : base));
     }
     if (this.preview) this.group.add(entityLine(this.preview, SKETCH_COLORS.sketch, false, SKETCH_WEIGHT.preview));
+    if (this.previewPoly) this.group.add(polyLine(this.previewPoly, SKETCH_COLORS.sketch, SKETCH_WEIGHT.preview));
+    const axis = this.mirrorAxis && this.ents.find((e) => e.id === this.mirrorAxis);
+    if (axis) this.group.add(entityLine(axis, SKETCH_COLORS.select, false, 6));
     this.drawDimensions();
 
     // inference guides: dashed lines from the aligned point to the cursor
@@ -720,7 +994,8 @@ export class Sketcher {
       if (v) hot.push(v.p);
     }
     if (this.drawState) hot.push(this.drawState.from);
-    pts(hot, SKETCH_COLORS.select, 10);
+    for (const k of this.selPts) { const i = k.lastIndexOf(':'); const p = point(this.ents, { e: k.slice(0, i), k: k.slice(i + 1) }); if (p) hot.push(p); }
+    pts(hot, SKETCH_COLORS.select, 11);
     this.renderLabels();
   }
 
@@ -728,6 +1003,12 @@ export class Sketcher {
   private defaultDimAt(e: SketchEntity): Vec2 {
     const px = this.viewer.pixelSize();
     if (e.t === 'circle') { const k = (e.r! + px * 22) * Math.SQRT1_2; return [k, k]; }
+    if (e.t === 'arc') {
+      const m = sampleEntity(e)[Math.floor(sampleEntity(e).length / 2)], r = arcInfo(e).r;
+      const k0 = Math.hypot(m[0] - e.c![0], m[1] - e.c![1]) || 1;
+      const u: Vec2 = [(m[0] - e.c![0]) / k0, (m[1] - e.c![1]) / k0];
+      return [u[0] * (r + px * 22), u[1] * (r + px * 22)];
+    }
     const [a, b] = e.p!, L = dist(a, b) || 1;
     let n: Vec2 = [-(b[1] - a[1]) / L, (b[0] - a[0]) / L];
     const all = this.ents.flatMap((x) => (x.t === 'circle' ? [x.c!] : x.p ?? []));
@@ -750,6 +1031,13 @@ export class Sketcher {
       const p1 = add(c, u, e.r!), p2 = add(c, u, -e.r!);
       segs.push([p2, Math.hypot(at[0], at[1]) > e.r! ? T : p1]);
       arrows.push({ tip: p1, dir: u }, { tip: p2, dir: [-u[0], -u[1]] });
+      return { text: T, segs, arrows };
+    }
+    if (e.t === 'arc' && e.dr) {
+      const c = e.c!, at = e.dAt ?? this.defaultDimAt(e), r = arcInfo(e).r;
+      const T = add(c, at, 1), u = unit(at), rim = add(c, u, r);
+      segs.push([c, Math.hypot(at[0], at[1]) > r ? T : rim]);
+      arrows.push({ tip: rim, dir: u });
       return { text: T, segs, arrows };
     }
     if (e.t !== 'line' || !e.d) return null;
@@ -823,7 +1111,7 @@ export class Sketcher {
       moved = true;
       const raw = this.local(ev);
       if (!raw) return;
-      if (e.t === 'circle') e.dAt = [raw[0] - e.c![0], raw[1] - e.c![1]];
+      if (e.t === 'circle' || e.t === 'arc') e.dAt = [raw[0] - e.c![0], raw[1] - e.c![1]];
       else {
         const [a, b] = e.p!;
         const mid: Vec2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
@@ -849,7 +1137,7 @@ export class Sketcher {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       if (moved) this.changed(true);
-      else this.openDimEditor(e, ev, e.t === 'circle' ? 'dd' : 'd');
+      else this.openDimEditor(e, ev, e.t === 'circle' ? 'dd' : e.t === 'arc' ? 'dr' : 'd');
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -863,7 +1151,7 @@ export class Sketcher {
       if (!g) continue;
       const b = document.createElement('button');
       b.className = 'sk-dim';
-      b.textContent = (e.t === 'circle' ? '⌀' : '') + fmt(e.t === 'circle' ? e.dd! : e.d!);
+      b.textContent = e.t === 'circle' ? '⌀' + fmt(e.dd!) : e.t === 'arc' ? 'R' + fmt(e.dr!) : fmt(e.d!);
       b.title = 'Drag to place, click to edit';
       b.addEventListener('pointerdown', (ev) => this.startDimDrag(e, ev));
       this.layer.appendChild(b);
@@ -871,9 +1159,27 @@ export class Sketcher {
     }
     // constraint glyphs (coincident points show as shared nodes instead); can be hidden from the banner
     const stack = new Map<string, number>();
+    const drawn = new Set<string>();
     for (const c of this.showConstraints ? this.cons : []) {
       if (c.t === 'coincident') continue;
       let at: Vec2 | null = null, dx = 0, dy = 0;
+      if (c.t === 'equal' || c.t === 'tangent') {
+        // one icon on each of the two entities
+        for (const id of [c.e, c.f]) {
+          const ent = this.ents.find((e) => e.id === id);
+          // one icon per entity and kind, even when a line is equal to several others
+          if (!ent || drawn.has(c.t + ':' + id)) continue;
+          drawn.add(c.t + ':' + id);
+          const pts = sampleEntity(ent);
+          const m = ent.t === 'line' ? ([(ent.p![0][0] + ent.p![1][0]) / 2, (ent.p![0][1] + ent.p![1][1]) / 2] as Vec2) : pts[Math.floor(pts.length * 0.3)];
+          this.glyph(c, m, 12, -12, stack);
+        }
+        continue;
+      }
+      if (c.t === 'symmetric') {
+        for (const r of [c.a, c.b]) { const p = point(this.ents, r); if (p) this.glyph(c, p, 12, 12, stack); }
+        continue;
+      }
       if (c.t === 'h' || c.t === 'v') {
         const l = this.ents.find((e) => e.id === c.e);
         if (!l || l.t !== 'line') continue;
@@ -890,23 +1196,135 @@ export class Sketcher {
         dx = 12; dy = 12;
       }
       if (!at) continue;
-      const key = at[0].toFixed(3) + ',' + at[1].toFixed(3);
-      const n = stack.get(key) ?? 0;
-      stack.set(key, n + 1);
-      const b = document.createElement('button');
-      b.className = 'sk-con' + (this.selected.has(c.id) ? ' on' : '');
-      b.innerHTML = ICONS[c.t];
-      b.title = CON_TITLE[c.t] + ' (click, then Delete to remove)';
-      b.addEventListener('pointerdown', (ev) => ev.stopPropagation());
-      b.addEventListener('click', (ev) => {
-        if (!ev.shiftKey) this.selected.clear();
-        this.selected.add(c.id);
-        this.render();
-      });
-      this.layer.appendChild(b);
-      this.labels.push({ el: b, at, dx: dx + n * 15, dy });
+      this.glyph(c, at, dx, dy, stack);
     }
     this.positionLabels();
+  }
+
+  private glyph(c: SketchConstraint, at: Vec2, dx: number, dy: number, stack: Map<string, number>) {
+    const key = at[0].toFixed(3) + ',' + at[1].toFixed(3);
+    const n = stack.get(key) ?? 0;
+    stack.set(key, n + 1);
+    const b = document.createElement('button');
+    b.className = 'sk-con' + (this.selected.has(c.id) ? ' on' : '');
+    b.innerHTML = ICONS[c.t];
+    b.title = CON_TITLE[c.t] + ' (click, then Delete to remove)';
+    b.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    b.addEventListener('click', (ev) => {
+      if (!ev.shiftKey) this.selected.clear();
+      this.selected.add(c.id);
+      this.render();
+    });
+    this.layer.appendChild(b);
+    this.labels.push({ el: b, at, dx: dx + n * 15, dy });
+  }
+
+  // ---------- small form (offset distance, pattern count) ----------
+  private openForm(anchor: { clientX: number; clientY: number } | undefined, title: string, fields: [string, string, number][], onOk: (v: Record<string, number>) => void, note?: string) {
+    this.dimEditor?.remove();
+    const host = this.viewer.renderer.domElement.parentElement!;
+    const r = host.getBoundingClientRect();
+    const ed = document.createElement('div');
+    ed.className = 'sk-dimedit';
+    const h = document.createElement('b');
+    h.textContent = title;
+    ed.append(h);
+    for (const [k, label, v] of fields) {
+      const l = document.createElement('label');
+      l.append(label);
+      const inp = document.createElement('input');
+      inp.dataset.k = k;
+      inp.inputMode = 'decimal';
+      inp.value = fmt(v);
+      l.append(inp);
+      ed.append(l);
+    }
+    if (note) {
+      const n = document.createElement('small');
+      n.textContent = note;
+      n.style.color = 'var(--rs-gray-700)';
+      ed.append(n);
+    }
+    const row = document.createElement('div');
+    row.className = 'row';
+    const ok = document.createElement('button');
+    ok.className = 'ok';
+    ok.textContent = 'Apply';
+    const cancel = document.createElement('button');
+    cancel.className = 'ghost';
+    cancel.textContent = 'Cancel';
+    row.append(ok, cancel);
+    ed.append(row);
+    const x = anchor ? anchor.clientX - r.left + 10 : host.clientWidth / 2 - 100;
+    const y = anchor ? anchor.clientY - r.top + 10 : 60;
+    ed.style.left = Math.max(4, Math.min(x, host.clientWidth - 210)) + 'px';
+    ed.style.top = Math.max(4, Math.min(y, host.clientHeight - 180)) + 'px';
+    ed.addEventListener('pointerdown', (k) => k.stopPropagation());
+    host.append(ed);
+    this.dimEditor = ed;
+    const inputs = [...ed.querySelectorAll('input')];
+    inputs[0]?.focus();
+    inputs[0]?.select();
+    const close = () => { ed.remove(); this.dimEditor = null; };
+    const apply = () => {
+      const v: Record<string, number> = {};
+      for (const inp of inputs) {
+        const n = evalNum(inp.value);
+        if (!Number.isFinite(n)) return;
+        v[inp.dataset.k!] = n;
+      }
+      close();
+      onOk(v);
+    };
+    ok.addEventListener('click', apply);
+    cancel.addEventListener('click', close);
+    ed.addEventListener('keydown', (k) => {
+      if (k.key === 'Enter') apply();
+      if (k.key === 'Escape') close();
+      k.stopPropagation();
+    });
+  }
+
+  // ---------- use / project (U): model edges into the sketch ----------
+  private pickModelEdge(ev: { clientX: number; clientY: number }): THREE.LineSegments | null {
+    const objs: THREE.Object3D[] = [];
+    for (const b of this.viewer.bodyList) b.object.traverse((c) => { if (c.userData.edgeIndex !== undefined) objs.push(c); });
+    if (!objs.length) return null;
+    const ray = this.viewer.ray(ev);
+    const before = ray.params.Line.threshold;
+    ray.params.Line.threshold = this.viewer.pixelSize() * 6;
+    const hit = ray.intersectObjects(objs, false)[0];
+    ray.params.Line.threshold = before;
+    return (hit?.object as THREE.LineSegments) ?? null;
+  }
+
+  private paintEdge(l: THREE.LineSegments | null) {
+    if (this.hoverEdge === l) return;
+    if (this.hoverEdge) (this.hoverEdge.material as THREE.LineBasicMaterial).color.setHex(VIEW_COLORS.edge);
+    this.hoverEdge = l;
+    if (l) (l.material as THREE.LineBasicMaterial).color.setHex(VIEW_COLORS.hover);
+  }
+
+  private useEdge(ev: { clientX: number; clientY: number }) {
+    const l = this.pickModelEdge(ev);
+    if (!l) { this.cb.onHint('Click a model edge to bring it into the sketch.'); return; }
+    l.updateWorldMatrix(true, false);
+    const inv = this.plane.clone().invert();
+    const pos = l.geometry.getAttribute('position');
+    const v = new THREE.Vector3();
+    // LineSegments stores pairs; keep a polyline by dropping repeated joints
+    const pts: Vec2[] = [];
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(l.matrixWorld).applyMatrix4(inv);
+      const p: Vec2 = [v.x, v.y];
+      const last = pts[pts.length - 1];
+      if (!last || dist(last, p) > 1e-6) pts.push(p);
+    }
+    const ent = ops.projectEdge(pts);
+    if (!ent) { this.cb.onHint('That edge is seen end-on from this plane, so there is nothing to project.'); return; }
+    this.ents.push(ent);
+    this.selected = new Set([ent.id]);
+    this.changed(true);
   }
 
   private positionLabels() {
@@ -916,7 +1334,7 @@ export class Sketcher {
     }
   }
 
-  private openDimEditor(e: SketchEntity, ev: MouseEvent, which?: string) {
+  private openDimEditor(e: SketchEntity, ev: MouseEvent, which?: string, onApply?: (v: number) => void) {
     this.dimEditor?.remove();
     const host = this.viewer.renderer.domElement.parentElement!;
     const r = host.getBoundingClientRect();
@@ -927,6 +1345,7 @@ export class Sketcher {
     const lineLabel = e.dMode === 'h' ? 'Horizontal' : e.dMode === 'v' ? 'Vertical' : 'Length';
     const fields: [keyof SketchEntity, string, number][] = e.t === 'line' ? [['d', lineLabel, e.d || lineMeasure()]]
       : e.t === 'circle' ? [['dd', 'Diameter', e.dd || e.r! * 2]]
+      : e.t === 'arc' ? [['dr', 'Radius', e.dr || arcInfo(e).r]]
       : [];
     if (!fields.length) return;
     const ed = document.createElement('div');
@@ -964,7 +1383,7 @@ export class Sketcher {
     const apply = () => {
       for (const inp of inputs) {
         const v = evalNum(inp.value);
-        if (v > 0) (e as unknown as Record<string, number>)[inp.dataset.k!] = v;
+        if (v > 0) { (e as unknown as Record<string, number>)[inp.dataset.k!] = v; onApply?.(v); }
       }
       if (!e.dAt) e.dAt = this.defaultDimAt(e);
       solve(this.ents, this.cons);

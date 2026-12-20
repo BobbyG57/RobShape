@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { icons } from './icons';
 import type { KernelState } from '../kernel/types';
+import { LENGTH_UNITS, type LengthUnit } from '../model/units';
 
 interface Props {
   docName: string;
   onRename: (name: string) => void;
+  units: LengthUnit;
+  onUnits: (u: LengthUnit) => void;
   kernel: KernelState;
   /** back to the documents page */
   onHome: () => void;
@@ -15,7 +18,7 @@ interface Props {
   onOnshape: () => void;
 }
 
-export function TopBar({ docName, onRename, kernel, onHome, onNew, onOpen, onDownload, onImport, onOnshape }: Props) {
+export function TopBar({ docName, onRename, units, onUnits, kernel, onHome, onNew, onOpen, onDownload, onImport, onOnshape }: Props) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(docName);
   const [menu, setMenu] = useState(false);
@@ -85,7 +88,15 @@ export function TopBar({ docName, onRename, kernel, onHome, onNew, onOpen, onDow
         </div>
         <div className="docbar-right">
           <span className={'kernel-chip ' + kstat.cls} title={kstat.title}>{kstat.text}</span>
-          <span className="unit-chip" title="Document units">mm</span>
+          <select
+            className="unit-chip"
+            title={'Document units: what you type and read. A bare number is in this unit; you can always type another, e.g. 3\' 6", 1/2" or 25 mm.'}
+            aria-label="Document units"
+            value={units}
+            onChange={(e) => onUnits(e.target.value as LengthUnit)}
+          >
+            {LENGTH_UNITS.map(([u, name]) => <option key={u} value={u} title={name}>{u}</option>)}
+          </select>
           <div className="avatar" title="Robert">R</div>
         </div>
       </div>

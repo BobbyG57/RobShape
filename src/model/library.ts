@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { emptyAssembly, emptyPartStudio, normalizeDocument, starterDocument, uid, type RsDocument } from './document';
+import { lastUnits } from './units';
 import { idb } from './idb.js';
 
 /**
@@ -47,7 +48,7 @@ const docKey = (id: string) => `doc:${id}`;
 
 /** A new, empty document: one Part Studio and one Assembly, like Onshape. */
 export function blankDocument(name: string): RsDocument {
-  return { version: 1, name, tabs: [emptyPartStudio('Part Studio 1'), emptyAssembly('Assembly 1')], imports: [] };
+  return { version: 1, name, units: lastUnits(), tabs: [emptyPartStudio('Part Studio 1'), emptyAssembly('Assembly 1')], imports: [] };
 }
 
 function tabCounts(doc: RsDocument) {

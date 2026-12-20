@@ -20,6 +20,10 @@ A stripped-down, Onshape-style CAD tool in the browser, with a blue palette. A d
   create, rename, nest and drag documents into. A Recently opened strip with thumbnails, sort by name, modified, last
   opened or created (list or thumbnail view), search, a right-click menu (open, rename, move to, duplicate, trash),
   a Trash with restore, and Import (STEP, Onshape export or document file) straight into a new document.
+- **Units**: pick mm, in or ft for the document in the top bar. Geometry is stored in mm; the unit only changes what
+  you type and read (feature fields, sketch dimensions, live readouts). Any field takes any unit and simple maths:
+  `3' 6"`, `3'-6 1/2"`, `1 ft 2 in`, `1/2"`, `25 mm`, `2*1.5in`; a bare number is in the document unit. Feet show as
+  feet-inches. New documents start in the unit you last picked (`src/model/units.ts`).
 - Undo / redo (Ctrl+Z / Ctrl+Y), autosave in the browser (IndexedDB), download / open the document as JSON.
 - **Import**: STEP files keep their part names, colours and assembly tree, and repeated parts are read once. In a
   Part Studio, **Import STEP** adds an Import feature whose parts you can sketch on and build from; in an Assembly it

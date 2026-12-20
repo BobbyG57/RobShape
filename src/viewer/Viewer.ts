@@ -395,6 +395,27 @@ export class Viewer {
     return box.getBoundingSphere(new THREE.Sphere());
   }
 
+  /** A small JPEG of the current view, for document thumbnails on the home page (centre crop). */
+  snapshot(w = 320, h = 200): string | null {
+    const src = this.renderer.domElement;
+    if (!src.width || !src.height) return null;
+    this.renderer.render(this.scene, this.camera); // the drawing buffer is only valid right after a render
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const g = c.getContext('2d');
+    if (!g) return null;
+    const bg = g.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, '#ffffff');
+    bg.addColorStop(1, '#dfe6ef');
+    g.fillStyle = bg;
+    g.fillRect(0, 0, w, h);
+    const s = Math.max(w / src.width, h / src.height);
+    const cw = w / s, ch = h / s;
+    g.drawImage(src, (src.width - cw) / 2, (src.height - ch) / 2, cw, ch, 0, 0, w, h);
+    return c.toDataURL('image/jpeg', 0.82);
+  }
+
   // ---------- internals ----------
 
   private aspect() {

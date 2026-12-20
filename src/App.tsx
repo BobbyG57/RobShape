@@ -11,13 +11,13 @@ import {
   emptyPartStudio,
   nextName,
   normalizeDocument,
-  starterDocument,
   type PartStudio,
   type RsDocument,
   type Tab,
 } from './model/document';
 import { useHistory } from './model/history';
-import { loadDocument, saveDocument } from './model/store';
+import { blankDocument, createDoc, loadDoc, loadLibrary, markOpened, saveDoc, setThumb } from './model/library';
+import { Home } from './home/Home';
 import { rememberUnits, setUnits } from './model/units';
 import { useInsertableParts } from './model/useParts';
 import { PartStudioEditor } from './partstudio/PartStudioEditor';
@@ -25,16 +25,64 @@ import { AssemblyEditor } from './assembly/AssemblyEditor';
 import { importOnshapeBundle, importStepAsTabs, readBundleFile, type BundleImport } from './onshape/importBundle';
 import { BusyDialog, OnshapeDialog, ProblemsDialog } from './onshape/ImportDialogs';
 
+/** Address routing: #/documents (home, optionally ?folder=) or #/d/<document id>. */
+const docIdFromHash = () => /^#\/d\/([\w-]+)/.exec(location.hash)?.[1] ?? null;
+/** Files to import into a document once it opens (from the home page's Import). */
+const pendingImports = new Map<string, File[]>();
+
 export default function App() {
-  const [loaded, setLoaded] = useState<RsDocument | null>(null);
+  const [docId, setDocId] = useState(docIdFromHash);
+  const [loaded, setLoaded] = useState<{ id: string; doc: RsDocument } | null>(null);
+  const [missing, setMissing] = useState(false);
   useEffect(() => {
-    loadDocument().then((d) => setLoaded(d ?? starterDocument()));
+    const on = () => setDocId(docIdFromHash());
+    window.addEventListener('hashchange', on);
+    return () => window.removeEventListener('hashchange', on);
   }, []);
-  if (!loaded) return <div className="app-loading">Opening document…</div>;
-  return <Workspace initial={loaded} />;
+  useEffect(() => {
+    setLoaded(null);
+    setMissing(false);
+    if (!docId) return;
+    let live = true;
+    loadLibrary()
+      .then(() => loadDoc(docId))
+      .then((doc) => {
+        if (!live) return;
+        if (doc) setLoaded({ id: docId, doc });
+        else setMissing(true);
+      });
+    return () => void (live = false);
+  }, [docId]);
+
+  const openDoc = useCallback((id: string, files?: File[]) => {
+    if (files?.length) pendingImports.set(id, files);
+    location.hash = `#/d/${id}`;
+  }, []);
+  const goHome = useCallback(() => {
+    // back to the folder the documents page was showing, when there is one in history
+    location.hash = sessionStorage.getItem('robshape.homeHash') ?? '#/documents';
+  }, []);
+
+  if (!docId) return <Home onOpen={(id, files) => { sessionStorage.setItem('robshape.homeHash', location.hash || '#/documents'); openDoc(id, files); }} />;
+  if (missing)
+    return (
+      <div className="app-loading">
+        <p>That document isn't in this browser.</p>
+        <button className="btn primary" onClick={goHome}>Go to documents</button>
+      </div>
+    );
+  if (!loaded || loaded.id !== docId) return <div className="app-loading">Opening document…</div>;
+  return <Workspace key={loaded.id} docId={loaded.id} initial={loaded.doc} onHome={goHome} onOpenDoc={openDoc} />;
 }
 
-function Workspace({ initial }: { initial: RsDocument }) {
+interface WorkspaceProps {
+  docId: string;
+  initial: RsDocument;
+  onHome: () => void;
+  onOpenDoc: (id: string) => void;
+}
+
+function Workspace({ docId, initial, onHome, onOpenDoc }: WorkspaceProps) {
   const h = useHistory<RsDocument>(initial);
   const { doc } = h;
   const [activeId, setActiveId] = useState(doc.tabs[0].id);
@@ -53,11 +101,33 @@ function Workspace({ initial }: { initial: RsDocument }) {
 
   useEffect(() => kernel.subscribe(setKstate), []);
 
-  // autosave to IndexedDB
+  // autosave to IndexedDB, with a thumbnail of the view for the documents page
+  const viewerRef = useRef<Viewer | null>(null);
+  viewerRef.current = viewer;
+  const savedJson = useRef(JSON.stringify(initial));
   useEffect(() => {
-    const t = setTimeout(() => saveDocument(doc), 400);
+    if (doc === initial) return;
+    const t = setTimeout(() => {
+      // editors re-sync derived data on open; only a real change counts as modified
+      const json = JSON.stringify(doc);
+      if (json === savedJson.current) return;
+      savedJson.current = json;
+      saveDoc(docId, doc, { thumb: viewerRef.current?.snapshot() ?? undefined });
+    }, 400);
     return () => clearTimeout(t);
-  }, [doc]);
+  }, [doc, docId, initial]);
+  useEffect(() => {
+    markOpened(docId);
+    document.title = `${initial.name} - RobShape`;
+    // a fresh thumbnail once the model has had time to build, and again when leaving
+    const t = setTimeout(() => { const s = viewerRef.current?.snapshot(); if (s) setThumb(docId, s); }, 4000);
+    return () => {
+      clearTimeout(t);
+      const s = viewerRef.current?.snapshot();
+      if (s) setThumb(docId, s);
+      document.title = 'RobShape';
+    };
+  }, [docId, initial.name]);
 
   const active = doc.tabs.find((t) => t.id === activeId) ?? doc.tabs[0];
   const studiosKey = JSON.stringify(doc.tabs.filter((t) => t.kind === 'partStudio'));
@@ -72,7 +142,7 @@ function Workspace({ initial }: { initial: RsDocument }) {
     toastTimer.current = window.setTimeout(() => setToast(null), 3600);
   }, []);
 
-  const { commit, mutate, checkpoint, undo, redo, reset } = h;
+  const { commit, mutate, checkpoint, undo, redo } = h;
   // the document's length unit drives every input and label (src/model/units.ts)
   useLayoutEffect(() => setUnits(doc.units), [doc.units]);
   const commitStudio = useMemo(() => {
@@ -136,8 +206,7 @@ function Workspace({ initial }: { initial: RsDocument }) {
   const open = async (file: File) => {
     try {
       const d = normalizeDocument(JSON.parse(await file.text()));
-      reset(d);
-      setActiveId(d.tabs[0].id);
+      onOpenDoc(await createDoc(d, await currentFolder()));
     } catch (err) {
       showToast(`Could not open ${file.name}: ${err instanceof Error ? err.message : err}`);
     }
@@ -145,7 +214,7 @@ function Workspace({ initial }: { initial: RsDocument }) {
   // ---- importing: STEP files and Onshape exports become new tabs ----
   const docRef = useRef(doc);
   docRef.current = doc;
-  const importFiles = async (files: File[]) => {
+  const importFiles = async (files: File[], dropBlankTabs = false) => {
     setOnshapeHelp(false);
     for (const file of files) {
       try {
@@ -161,7 +230,16 @@ function Workspace({ initial }: { initial: RsDocument }) {
           showToast(`${file.name}: choose a STEP file or an Onshape export (.robshape-onshape.gz)`);
           continue;
         }
-        commit(r.apply);
+        if (dropBlankTabs) {
+          // a new document made for this import: drop its empty starting tabs
+          const blank = new Set(docRef.current.tabs.filter(isEmptyTab).map((t) => t.id));
+          commit((d) => {
+            const next = r.apply(d);
+            const tabs = next.tabs.filter((t) => !(blank.has(t.id) && isEmptyTab(t)));
+            return tabs.length ? { ...next, tabs } : next;
+          });
+          dropBlankTabs = false;
+        } else commit(r.apply);
         if (r.firstTab) setActiveId(r.firstTab);
         showToast(r.summary);
         if (r.problems.length) setProblems({ title: r.summary, list: r.problems });
@@ -173,11 +251,19 @@ function Workspace({ initial }: { initial: RsDocument }) {
     }
   };
 
-  const newDocument = () => {
-    const d = starterDocument();
-    commit(() => d);
-    setActiveId(d.tabs[0].id);
-  };
+  const currentFolder = async () => (await loadLibrary()).docs.find((m) => m.id === docId)?.folder ?? null;
+  const newDocument = async () => onOpenDoc(await createDoc(blankDocument('Untitled document'), await currentFolder()));
+
+  // files chosen on the documents page's Import, once the kernel is up
+  const pendingDone = useRef(false);
+  useEffect(() => {
+    if (pendingDone.current || kstate.phase !== 'ready') return;
+    pendingDone.current = true;
+    const files = pendingImports.get(docId);
+    pendingImports.delete(docId);
+    if (files?.length) importFiles(files, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kstate.phase, docId]);
 
   // undo / redo
   useEffect(() => {
@@ -201,6 +287,7 @@ function Workspace({ initial }: { initial: RsDocument }) {
         units={doc.units ?? 'mm'}
         onUnits={(units) => { rememberUnits(units); commit((d) => ({ ...d, units })); }}
         kernel={kstate}
+        onHome={onHome}
         onNew={newDocument}
         onOpen={() => openInput.current?.click()}
         onDownload={download}
@@ -302,4 +389,8 @@ function Workspace({ initial }: { initial: RsDocument }) {
       )}
     </div>
   );
+}
+
+function isEmptyTab(t: Tab) {
+  return t.kind === 'partStudio' ? t.features.length === 0 : t.instances.length === 0;
 }

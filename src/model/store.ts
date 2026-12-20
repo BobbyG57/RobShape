@@ -1,26 +1,12 @@
 import type { MeshPart } from '../kernel/types';
-import { normalizeDocument, type RsDocument } from './document';
 import { idb } from './idb.js';
 
 /**
  * Browser persistence in IndexedDB (no 5 MB localStorage cap, so imported STEP meshes fit).
- * Store "docs" holds the current document JSON, "imports" the meshes per imported file and
+ * Store "docs" holds the documents library and each document (see library.ts), "imports" the meshes per imported file and
  * "steps" the STEP bytes (so Part Studio Import features can rebuild after a reload). See idb.js.
  */
 const tx = idb;
-
-export async function loadDocument(): Promise<RsDocument | null> {
-  try {
-    const raw = await tx('docs', 'readonly', (s) => s.get('current'));
-    return raw ? normalizeDocument(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-export function saveDocument(doc: RsDocument) {
-  return tx('docs', 'readwrite', (s) => s.put(doc, 'current')).catch(() => undefined);
-}
 
 // ---- imported meshes, cached in memory once loaded ----
 const meshes = new Map<string, MeshPart[]>();

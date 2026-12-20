@@ -109,6 +109,8 @@ export const icons = {
   home: <I size={18}><path d="M3 9 10 3l7 6v8H3z" /><path d="M8 17v-5h4v5" /></I>,
   display: <I size={18}><path d="M10 3 17 7v7l-7 4-7-4V7z" fill={B} /></I>,
   menu: <I size={16}><path d="M3 5h14M3 10h14M3 15h14" /></I>,
+  section: <I size={18}><path d="M4 7 10 4l6 3v6l-6 3-6-3z" /><path d="M2 11.5 10 8l8 3.5-8 3.5z" fill={B} /></I>,
+  measure: <I size={18}><path d="M2 13 13 2l5 5L7 18z" /><path d="m5 10 1.5 1.5M7.5 7.5 9 9M10 5l1.5 1.5" /></I>,
   partStudioTab: <I size={16}><path d="M10 3 17 7v7l-7 4-7-4V7z" fill={B} /></I>,
   assemblyTab: <I size={16}><rect x="2.5" y="8" width="8" height="8" fill={B} /><path d="M9 2.5h8v8H9z" /></I>,
 };

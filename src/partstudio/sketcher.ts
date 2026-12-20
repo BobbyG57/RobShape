@@ -16,6 +16,7 @@ import { COLORS as VIEW_COLORS } from '../viewer/Viewer';
 import { ORIGIN, analyzeDof, coincidentGroup, entityRefs, point, pruneConstraints, rectLines, refKey, sameRef, solve, upgradeSketch } from './solver';
 import { arcInfo, inSweep, sampleEntity } from '../kernel/sketchGeom.js';
 import * as ops from './sketchOps';
+import { formatLength, getUnits, MM_PER, niceDefault, parseLength, parseNumber, showLength, subscribeUnits } from '../model/units';
 
 export type SketchTool =
   | 'select' | 'line' | 'midline' | 'rect' | 'circle' | 'arc' | 'tarc' | 'spline' | 'polygon'
@@ -29,6 +30,10 @@ export const SKETCH_WEIGHT = { line: 2.25, construction: 1.5, preview: 1.75, fai
 const uid = () => Math.random().toString(36).slice(2, 9);
 const dist = (a: Vec2, b: Vec2) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const fmt = (v: number) => String(+(+v).toFixed(3));
+/** A length (mm) on a sketch dimension: bare numbers in mm documents (as before), 1.25" or 3' 6" otherwise. */
+const dimText = (mm: number) => (getUnits() === 'mm' ? fmt(mm) : showLength(mm));
+/** A length (mm) in the live readout while drawing. */
+const liveText = (mm: number) => showLength(mm, getUnits(), 2);
 
 export function entityPoints(e: SketchEntity): Vec2[] {
   return sampleEntity(e);
@@ -128,15 +133,8 @@ function niceStep(x: number) {
   const e = 10 ** Math.floor(Math.log10(x)), m = x / e;
   return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * e;
 }
-export function evalNum(s: string) {
-  s = String(s).trim().replace(/mm$/, '');
-  if (!/^[\d\s.+\-*/()]+$/.test(s)) return NaN;
-  try {
-    return Number(Function('"use strict";return (' + s + ')')());
-  } catch {
-    return NaN;
-  }
-}
+/** A length typed in a sketch box, in mm (a bare number is in the document unit). */
+export const evalLength = (s: string) => parseLength(s);
 
 export interface SketcherCallbacks {
   /** Entities or constraints changed. `final` is false while dragging. */
@@ -191,6 +189,7 @@ export class Sketcher {
   /** dimension tool: the first line picked, waiting for a second line (angle) or a placement click (length) */
   private dimFirst: string | null = null;
   private frame = () => this.positionLabels();
+  private offUnits: () => void;
 
   constructor(private viewer: Viewer, ents: SketchEntity[], cons: SketchConstraint[] | undefined, public plane: THREE.Matrix4, private cb: SketcherCallbacks) {
     const up = upgradeSketch(structuredClone(ents), cons ? structuredClone(cons) : undefined, uid);
@@ -219,6 +218,7 @@ export class Sketcher {
     this.boxEl.hidden = true;
     host.appendChild(this.boxEl);
     viewer.frameListeners.add(this.frame);
+    this.offUnits = subscribeUnits(() => { this.dimEditor?.remove(); this.dimEditor = null; this.render(); });
 
     viewer.interaction = {
       down: (e) => this.down(e),
@@ -237,6 +237,7 @@ export class Sketcher {
   }
 
   dispose() {
+    this.offUnits();
     window.removeEventListener('keydown', this.onKey);
     this.viewer.interaction = null;
     this.viewer.frameListeners.delete(this.frame);
@@ -329,7 +330,7 @@ export class Sketcher {
   offsetSelected(anchor?: { clientX: number; clientY: number }) {
     const ids = this.selectedEnts().filter((e) => e.t === 'line' || e.t === 'arc' || e.t === 'circle').map((e) => e.id);
     if (!ids.length) { this.cb.onHint('Select the lines, arcs or circles to offset first, then press Offset (O).'); return; }
-    this.openForm(anchor, 'Offset', [['d', 'Distance', 5]], (v) => {
+    this.openForm(anchor, 'Offset', [['d', 'Distance', niceDefault(5), true]], (v) => {
       const r = ops.offset(this.ents, ids, v.d);
       this.ents.push(...r.ents);
       this.cons.push(...r.cons);
@@ -341,7 +342,7 @@ export class Sketcher {
   patternSelected(anchor?: { clientX: number; clientY: number }) {
     const ids = this.selectedEnts().map((e) => e.id);
     if (!ids.length) { this.cb.onHint('Select what to pattern first, then press Linear pattern.'); return; }
-    this.openForm(anchor, 'Linear pattern', [['n', 'Count', 3], ['dx', 'Step X', 20], ['dy', 'Step Y', 0]], (v) => {
+    this.openForm(anchor, 'Linear pattern', [['n', 'Count', 3], ['dx', 'Step X', niceDefault(20), true], ['dy', 'Step Y', 0, true]], (v) => {
       const n = Math.max(2, Math.round(v.n));
       const r = ops.pattern(this.ents, this.cons, ids, n, v.dx, v.dy);
       this.ents.push(...r.ents);
@@ -644,7 +645,8 @@ export class Sketcher {
       if (!v) return false;
       const lines = this.ents.filter((e) => e.t === 'line' && !e.construction && e.p!.some((p) => dist(p, v.p) < 1e-6));
       const shortest = Math.min(...lines.map((l) => dist(l.p![0], l.p![1])));
-      const r0 = this.filletRadius || +niceStep(Math.max(0.1, shortest * 0.15)).toFixed(6);
+      const u = MM_PER[getUnits()];
+      const r0 = this.filletRadius || +(niceStep(Math.max(0.1 / u, (shortest * 0.15) / u)) * u).toFixed(6);
       const res = ops.fillet(this.ents, this.cons, v.r, r0);
       if (typeof res === 'string') { this.cb.onHint(res); return false; }
       this.ents = res.ents;
@@ -924,10 +926,10 @@ export class Sketcher {
     if (!e) return;
     this.live.hidden = false;
     if (e.t === 'spline') { this.live.hidden = true; return; }
-    this.live.textContent = e.t === 'line' ? `${dist(e.p![0], e.p![1]).toFixed(2)} mm`
-      : e.t === 'rect' ? `${Math.abs(e.p![1][0] - e.p![0][0]).toFixed(2)} × ${Math.abs(e.p![1][1] - e.p![0][1]).toFixed(2)} mm`
-      : e.t === 'arc' ? `R ${arcInfo(e).r.toFixed(2)} mm`
-      : `⌀ ${(e.r! * 2).toFixed(2)} mm`;
+    this.live.textContent = e.t === 'line' ? liveText(dist(e.p![0], e.p![1]))
+      : e.t === 'rect' ? `${liveText(Math.abs(e.p![1][0] - e.p![0][0]))} × ${liveText(Math.abs(e.p![1][1] - e.p![0][1]))}`
+      : e.t === 'arc' ? `R ${liveText(arcInfo(e).r)}`
+      : `⌀ ${liveText(e.r! * 2)}`;
     const r = this.viewer.renderer.domElement.getBoundingClientRect();
     this.live.style.transform = `translate(${ev.clientX - r.left + 14}px, ${ev.clientY - r.top + 14}px)`;
   }
@@ -1215,7 +1217,7 @@ export class Sketcher {
       if (!g) continue;
       const b = document.createElement('button');
       b.className = 'sk-dim';
-      b.textContent = e.t === 'circle' ? '⌀' + fmt(e.dd!) : e.t === 'arc' ? 'R' + fmt(e.dr!) : fmt(e.d!);
+      b.textContent = e.t === 'circle' ? '⌀' + dimText(e.dd!) : e.t === 'arc' ? 'R' + dimText(e.dr!) : dimText(e.d!);
       b.title = 'Drag to place, click to edit';
       b.addEventListener('pointerdown', (ev) => this.startDimDrag(e, ev));
       this.layer.appendChild(b);
@@ -1296,7 +1298,8 @@ export class Sketcher {
   }
 
   // ---------- small form (offset distance, pattern count) ----------
-  private openForm(anchor: { clientX: number; clientY: number } | undefined, title: string, fields: [string, string, number][], onOk: (v: Record<string, number>) => void, note?: string, onRemove?: () => void) {
+  /** fields: [key, label, value, isLength]; lengths show and parse in the document unit (values stay mm). */
+  private openForm(anchor: { clientX: number; clientY: number } | undefined, title: string, fields: [string, string, number, boolean?][], onOk: (v: Record<string, number>) => void, note?: string, onRemove?: () => void) {
     this.dimEditor?.remove();
     const host = this.viewer.renderer.domElement.parentElement!;
     const r = host.getBoundingClientRect();
@@ -1305,14 +1308,16 @@ export class Sketcher {
     const h = document.createElement('b');
     h.textContent = title;
     ed.append(h);
-    for (const [k, label, v] of fields) {
+    for (const [k, label, v, isLength] of fields) {
       const l = document.createElement('label');
       l.append(label);
       const inp = document.createElement('input');
       inp.dataset.k = k;
-      inp.inputMode = 'decimal';
-      inp.value = fmt(v);
+      if (isLength) inp.dataset.len = '1';
+      inp.inputMode = isLength ? 'text' : 'decimal';
+      inp.value = isLength ? formatLength(v) : fmt(v);
       l.append(inp);
+      if (isLength && getUnits() !== 'ft') l.append(' ' + getUnits());
       ed.append(l);
     }
     if (note) {
@@ -1352,7 +1357,7 @@ export class Sketcher {
     const apply = () => {
       const v: Record<string, number> = {};
       for (const inp of inputs) {
-        const n = evalNum(inp.value);
+        const n = inp.dataset.len ? evalLength(inp.value) : parseNumber(inp.value);
         if (!Number.isFinite(n)) return;
         v[inp.dataset.k!] = n;
       }
@@ -1556,9 +1561,10 @@ export class Sketcher {
       l.append(label);
       const inp = document.createElement('input');
       inp.dataset.k = k;
-      inp.inputMode = 'decimal';
-      inp.value = fmt(v);
-      l.append(inp, ' mm');
+      inp.inputMode = 'text';
+      inp.value = formatLength(v);
+      l.append(inp);
+      if (getUnits() !== 'ft') l.append(' ' + getUnits());
       ed.append(l);
     }
     const row = document.createElement('div');
@@ -1583,7 +1589,7 @@ export class Sketcher {
     const close = () => { ed.remove(); this.dimEditor = null; };
     const apply = () => {
       for (const inp of inputs) {
-        const v = evalNum(inp.value);
+        const v = evalLength(inp.value);
         if (v > 0) { (e as unknown as Record<string, number>)[inp.dataset.k!] = v; onApply?.(v); }
       }
       if (!e.dAt) e.dAt = this.defaultDimAt(e);

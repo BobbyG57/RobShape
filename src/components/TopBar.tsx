@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { icons } from './icons';
 import type { KernelState } from '../kernel/types';
+import { LENGTH_UNITS, type LengthUnit } from '../model/units';
 
 interface Props {
   docName: string;
   onRename: (name: string) => void;
+  units: LengthUnit;
+  onUnits: (u: LengthUnit) => void;
   kernel: KernelState;
+  /** back to the documents page */
+  onHome: () => void;
   onNew: () => void;
   onOpen: () => void;
   onDownload: () => void;
@@ -13,7 +18,7 @@ interface Props {
   onOnshape: () => void;
 }
 
-export function TopBar({ docName, onRename, kernel, onNew, onOpen, onDownload, onImport, onOnshape }: Props) {
+export function TopBar({ docName, onRename, units, onUnits, kernel, onHome, onNew, onOpen, onDownload, onImport, onOnshape }: Props) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(docName);
   const [menu, setMenu] = useState(false);
@@ -42,16 +47,17 @@ export function TopBar({ docName, onRename, kernel, onNew, onOpen, onDownload, o
   return (
     <header className="topbar">
       <div className="docbar">
-        <div className="brand">
+        <button className="brand brand-home" title="Documents" onClick={onHome}>
           {icons.logo}
           <span className="brand-name">
             Rob<b>Shape</b>
           </span>
-        </div>
+        </button>
         <div className="doc-menu" ref={menuRef}>
           <button className="doc-menu-btn" title="Document menu" onClick={() => setMenu(!menu)}>{icons.menu}</button>
           {menu && (
             <div className="tab-menu doc-menu-list">
+              <button onClick={() => { setMenu(false); onHome(); }}>{icons.home} Documents</button>
               <button onClick={() => { setMenu(false); onNew(); }}>{icons.newDoc} New document</button>
               <button onClick={() => { setMenu(false); onOpen(); }}>{icons.upload} Open document file…</button>
               <button onClick={() => { setMenu(false); onDownload(); }}>{icons.download} Download document file</button>
@@ -82,7 +88,15 @@ export function TopBar({ docName, onRename, kernel, onNew, onOpen, onDownload, o
         </div>
         <div className="docbar-right">
           <span className={'kernel-chip ' + kstat.cls} title={kstat.title}>{kstat.text}</span>
-          <span className="unit-chip" title="Document units">mm</span>
+          <select
+            className="unit-chip"
+            title={'Document units: what you type and read. A bare number is in this unit; you can always type another, e.g. 3\' 6", 1/2" or 25 mm.'}
+            aria-label="Document units"
+            value={units}
+            onChange={(e) => onUnits(e.target.value as LengthUnit)}
+          >
+            {LENGTH_UNITS.map(([u, name]) => <option key={u} value={u} title={name}>{u}</option>)}
+          </select>
           <div className="avatar" title="Robert">R</div>
         </div>
       </div>

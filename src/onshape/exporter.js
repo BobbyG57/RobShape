@@ -3,7 +3,8 @@
 // "<document>.robshape-onshape.gz", that RobShape imports in one go:
 //   partStudios  every Part Studio of the document as one STEP (all its parts) + part names and ids
 //   assemblies   every Assembly's definition: instances, placements, fixed / hidden, mates and mate groups
-//   external     a STEP per part that assemblies take from other documents, versions or configurations
+//   external     STEPs of the parts assemblies take from other documents, versions or configurations,
+//                one per source Part Studio (all the parts needed from it), with the part each solid is
 //
 // This function must stay self-contained (no imports, no outside names): it is turned into a
 // javascript: link with Function.prototype.toString().
@@ -53,7 +54,13 @@ export function onshapeExporter() {
   async function call(path, opts, asText) {
     for (let attempt = 0; ; attempt++) {
       const r = await fetch(path.startsWith('/api/') ? path : '/api/v6' + path, Object.assign({ headers, credentials: 'include' }, opts || {}));
-      if ((r.status === 429 || r.status >= 500) && attempt < 6) { await sleep(2000 * (attempt + 1)); continue; }
+      // Onshape throttles bursts of exports: wait as long as it asks (or longer each time), then try again
+      if ((r.status === 429 || r.status >= 500) && attempt < 10) {
+        const after = Number(r.headers.get('Retry-After'));
+        say(`Onshape asked to slow down; waiting…`);
+        await sleep(after > 0 ? after * 1000 + 500 : Math.min(60000, 3000 * 2 ** attempt));
+        continue;
+      }
       if (!r.ok) throw new Error(r.status + ' on ' + path.split('?')[0]);
       return asText ? r.text() : r.json();
     }
@@ -77,6 +84,20 @@ export function onshapeExporter() {
     await Promise.all(Array.from({ length: Math.min(n, items.length) }, run));
   }
   const isDefaultConfig = (c) => !c || c === 'default';
+  // Parts that share a name (common with imported vendor parts) are told apart by their bounding box (mm).
+  async function addBoxes(parts, d, wvm, wvmid, eid, configuration) {
+    const nameOf = (p) => p.partName || p.name;
+    const count = new Map();
+    for (const p of parts) count.set(nameOf(p), (count.get(nameOf(p)) || 0) + 1);
+    const q = configuration ? '?configuration=' + encodeURIComponent(configuration) : '';
+    for (const p of parts) {
+      if (count.get(nameOf(p)) < 2) continue;
+      try {
+        const b = await call(`/parts/d/${d}/${wvm}/${wvmid}/e/${eid}/partid/${encodeURIComponent(p.partId)}/boundingboxes${q}`);
+        p.box = [b.lowX, b.lowY, b.lowZ, b.highX, b.highY, b.highZ].map((v) => v * 1000);
+      } catch (err) { /* matched in order instead */ }
+    }
+  }
 
   (async () => {
     say('Reading the document…', 0.02);
@@ -122,34 +143,50 @@ export function onshapeExporter() {
         i.robshapeSource = local ? 'local' : [i.documentId, version, i.elementId, i.configuration || '', i.partId].join('|');
         if (local) continue;
         const key = i.robshapeSource;
-        if (external.has(key)) continue;
+        // one export per source Part Studio (and configuration), holding every part needed from it
         const where = version ? ['v', version] : i.documentId === did ? [wv, wvid] : null;
-        external.set(key, { key, documentId: i.documentId, wvm: where && where[0], wvmId: where && where[1], elementId: i.elementId,
-          configuration: i.configuration || '', partId: i.partId, name: String(i.name || 'Part').replace(/\s*<\d+>$/, ''), standard: !!i.isStandardContent });
+        const groupKey = [i.documentId, version, i.elementId, i.configuration || ''].join('|');
+        let g = external.get(groupKey);
+        if (!g) {
+          g = { documentId: i.documentId, wvm: where && where[0], wvmId: where && where[1], elementId: i.elementId,
+            configuration: i.configuration || '', parts: [], step: null };
+          external.set(groupKey, g);
+        }
+        if (!g.parts.some((p) => p.key === key)) g.parts.push({ key, partId: i.partId, name: String(i.name || 'Part').replace(/\s*<\d+>$/, ''), standard: !!i.isStandardContent });
       }
     }
 
     const jobs = studios.map((e) => ({ kind: 'studio', e })).concat([...external.values()].map((x) => ({ kind: 'part', x })));
+    const nLinked = [...external.values()].reduce((s, g) => s + g.parts.length, 0);
     let finished = 0;
-    say(`Exporting ${studios.length} Part Studio${studios.length === 1 ? '' : 's'} and ${external.size} linked part${external.size === 1 ? '' : 's'}…`, 0.1);
-    await pool(jobs, 3, async (job) => {
+    say(`Exporting ${studios.length} Part Studio${studios.length === 1 ? '' : 's'} and ${nLinked} linked part${nLinked === 1 ? '' : 's'}…`, 0.1);
+    await pool(jobs, 2, async (job) => {
       try {
         if (job.kind === 'studio') {
           const e = job.e;
           const parts = await call(`/parts/d/${did}/${wv}/${wvid}/e/${e.id}`);
           const solids = parts.filter((p) => p.bodyType === 'solid' && !p.isMesh);
           const entry = { elementId: e.id, name: e.name, parts: solids.map((p) => ({ partId: p.partId, name: p.name })), step: null };
+          await addBoxes(entry.parts, did, wv, wvid, e.id, '');
           if (solids.length) entry.step = await translate(did, wv, wvid, e.id, {});
           bundle.partStudios.push(entry);
         } else {
           const x = job.x;
           if (!x.wvm) throw new Error('no version to export from');
-          x.step = await translate(x.documentId, x.wvm, x.wvmId, x.elementId, { partIds: x.partId, configuration: x.configuration || undefined });
+          // the parts' own names (instances can be renamed), to tell the exported solids apart
+          try {
+            const q = x.configuration ? '?configuration=' + encodeURIComponent(x.configuration) : '';
+            const list = await call(`/parts/d/${x.documentId}/${x.wvm}/${x.wvmId}/e/${x.elementId}${q}`);
+            for (const p of x.parts) p.partName = (list.find((l) => l.partId === p.partId) || {}).name;
+          } catch (err) { /* instance names will do */ }
+          await addBoxes(x.parts, x.documentId, x.wvm, x.wvmId, x.elementId, x.configuration);
+          x.step = await translate(x.documentId, x.wvm, x.wvmId, x.elementId, { partIds: x.parts.map((p) => p.partId).join(','), configuration: x.configuration || undefined });
           bundle.external.push(x);
         }
       } catch (err) {
-        bundle.problems.push(`${job.kind === 'studio' ? 'Part Studio ' + job.e.name : 'Linked part ' + job.x.name}: ${err.message}`);
-        if (job.kind === 'part') bundle.external.push(Object.assign({}, job.x, { step: null }));
+        const what = job.kind === 'studio' ? 'Part Studio ' + job.e.name : 'Linked part' + (job.x.parts.length > 1 ? 's ' : ' ') + job.x.parts.map((p) => p.name).join(', ');
+        bundle.problems.push(`${what}: ${err.message}`);
+        if (job.kind === 'part') bundle.external.push(job.x);
       }
       finished++;
       say(`Exported ${finished} of ${jobs.length}…`, 0.1 + 0.85 * (finished / Math.max(1, jobs.length)));

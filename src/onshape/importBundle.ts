@@ -7,7 +7,7 @@
 // Feature history (sketches, extrudes...) cannot come across: Onshape only exports the resulting geometry.
 import * as THREE from 'three';
 import { kernel } from '../kernel/client';
-import type { StepImport } from '../kernel/types';
+import type { MeshPart, StepImport } from '../kernel/types';
 import {
   emptyAssembly,
   emptyPartStudio,
@@ -35,9 +35,10 @@ export interface OnshapeBundle {
   format: 'robshape-onshape';
   version: number;
   document: { id: string; name: string };
-  partStudios: { elementId: string; name: string; parts: { partId: string; name: string }[]; step: string | null }[];
+  partStudios: { elementId: string; name: string; parts: { partId: string; name: string; box?: number[] }[]; step: string | null }[];
   assemblies: { elementId: string; name: string; definition: Json }[];
-  external: { key: string; name: string; partId: string; step: string | null; standard?: boolean }[];
+  /** one STEP per source Part Studio; `parts` says which assembly parts (by key) it holds */
+  external: { parts: { key: string; partId: string; name: string; partName?: string; box?: number[] }[]; step: string | null }[];
   problems: string[];
 }
 
@@ -116,34 +117,30 @@ export async function importOnshapeBundle(b: OnshapeBundle, existing: RsDocument
     await storeStepBytes(fileId, bytes);
     const featId = uid('f');
     tab.features = [{ id: featId, type: 'import', name: 'Onshape parts', file: fileId, fileName: ps.name + '.step' }];
-    // Onshape part ids -> the import feature's body ids, matched by name (then in order)
-    const unused = res.parts.map((p) => p.id);
+    // Onshape part ids -> the import feature's body ids
     const byPart = new Map<string, string>();
-    for (const part of ps.parts) {
-      const hit = res.parts.find((p) => unused.includes(p.id) && p.name === part.name) ?? res.parts.find((p) => unused.includes(p.id));
-      if (!hit) continue;
-      unused.splice(unused.indexOf(hit.id), 1);
-      byPart.set(part.partId, `${featId}:${hit.id}`);
-    }
+    for (const [part, hit] of matchSolids(ps.parts, res.parts)) byPart.set(part.partId, `${featId}:${hit.id}`);
     local.set(ps.elementId, { tab: tab.id, byPart });
   }
 
   // ---- parts from other documents, versions or configurations ----
   const external = new Map<string, PartSource>();
   for (const [k, x] of b.external.entries()) {
-    if (!x.step) continue;
-    onProgress(`Reading linked part ${x.name} (${k + 1} of ${b.external.length})…`);
+    if (!x.step || !x.parts?.length) continue;
+    const label = x.parts.map((p) => p.partName || p.name).join(', ');
+    const fileName = (x.parts.length === 1 ? label : `${x.parts[0].partName || x.parts[0].name} and ${x.parts.length - 1} more`) + '.step';
+    onProgress(`Reading linked parts: ${label} (${k + 1} of ${b.external.length})…`);
     try {
-      const res = await kernel.importStep(stepBytes(x.step), x.name + '.step');
+      const res = await kernel.importStep(stepBytes(x.step), fileName);
       if (!res.parts.length) throw new Error('no solid');
       const id = uid('imp');
       await storeImport(id, res.parts);
-      const parts = res.parts.map((p, i) => ({ id: p.id, name: i === 0 ? x.name : p.name }));
-      res.parts[0].name = x.name;
-      imports.push({ id, name: x.name, fileName: x.name + '.step', parts, occurrences: res.occurrences });
-      external.set(x.key, { kind: 'import', file: id, part: res.parts[0].id });
+      imports.push({ id, name: fileName.replace(/\.step$/, ''), fileName, parts: res.parts.map((p) => ({ id: p.id, name: p.name })), occurrences: res.occurrences });
+      for (const [want, hit] of matchSolids(x.parts.map((p) => ({ ...p, name: p.partName || p.name })), res.parts)) {
+        external.set(want.key, { kind: 'import', file: id, part: hit.id });
+      }
     } catch (err) {
-      problems.push(`Linked part ${x.name}: ${err instanceof Error ? err.message : err}`);
+      problems.push(`Linked parts ${label}: ${err instanceof Error ? err.message : err}`);
     }
   }
 
@@ -168,7 +165,7 @@ export async function importOnshapeBundle(b: OnshapeBundle, existing: RsDocument
   const nAsm = tabs.length - nParts;
   const summary =
     `Imported ${b.document.name}: ${nParts} Part Studio${nParts === 1 ? '' : 's'}, ${nAsm} assembl${nAsm === 1 ? 'y' : 'ies'}` +
-    (imports.length ? `, ${imports.length} linked part${imports.length === 1 ? '' : 's'}` : '') +
+    (external.size ? `, ${external.size} linked part${external.size === 1 ? '' : 's'}` : '') +
     (mateCount ? `, ${mateCount} mate${mateCount === 1 ? '' : 's'}` : '');
   return {
     apply: (d) => ({
@@ -181,6 +178,41 @@ export async function importOnshapeBundle(b: OnshapeBundle, existing: RsDocument
     summary,
     problems,
   };
+}
+
+/**
+ * Onshape parts -> the solids of their STEP export. STEP solids carry the part names; parts that share a
+ * name are told apart by the bounding box the exporter fetched (Part Studio coordinates, mm).
+ */
+function matchSolids<T extends { name: string; box?: number[] }>(wanted: T[], solids: MeshPart[]): [T, MeshPart][] {
+  const unused = new Set(solids);
+  const boxOf = (m: MeshPart) => {
+    const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    const v = m.vertices;
+    for (let i = 0; i < v.length; i += 3) {
+      for (let k = 0; k < 3; k++) {
+        if (v[i + k] < b[k]) b[k] = v[i + k];
+        if (v[i + k] > b[k + 3]) b[k + 3] = v[i + k];
+      }
+    }
+    return b;
+  };
+  const out: [T, MeshPart][] = [];
+  // parts with a box first, so a box-less namesake cannot take their solid
+  const order = [...wanted].sort((a, b) => Number(!!b.box) - Number(!!a.box));
+  for (const w of order) {
+    const named = [...unused].filter((s) => s.name === w.name);
+    let hit = named[0];
+    if (named.length > 1 && w.box) {
+      const dist = (s: MeshPart) => boxOf(s).reduce((sum, v, k) => sum + Math.abs(v - w.box![k]), 0);
+      hit = named.reduce((best, s) => (dist(s) < dist(best) ? s : best));
+    }
+    hit ??= [...unused][0];
+    if (!hit) continue;
+    unused.delete(hit);
+    out.push([w, hit]);
+  }
+  return out;
 }
 
 function buildAssembly(

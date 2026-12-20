@@ -1,3 +1,4 @@
+import { showLength } from '../model/units';
 import * as THREE from 'three';
 import { PLANES } from '../kernel/planes.js';
 import type { Frame, MeshPart, RebuildResult } from '../kernel/types';
@@ -77,5 +78,5 @@ export function sketchPlaneLabel(sk: SketchFeature, features: Feature[], partNam
   const f = face ?? sk.face;
   if (f) return `Face of ${partName(f.b)}`;
   if (sk.planeRef) return features.find((x) => x.id === sk.planeRef)?.name ?? 'Missing plane';
-  return `${PLANE_LABEL[sk.plane]} plane${sk.offset ? ` (offset ${sk.offset} mm)` : ''}`;
+  return `${PLANE_LABEL[sk.plane]} plane${sk.offset ? ` (offset ${showLength(sk.offset)})` : ''}`;
 }

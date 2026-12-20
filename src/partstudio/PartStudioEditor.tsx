@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as THREE from 'three';
 import { kernel } from '../kernel/client';
+import { storeStepBytes } from '../model/store';
 import type { MeshPart, RebuildResult } from '../kernel/types';
 import {
   endIndex,
@@ -28,6 +29,7 @@ import { PLANE_LABEL, frameKey, frameMatrix, frameViewDir, isPlanarFace, planeMa
 
 export const FEATURE_LABEL: Record<FeatureType, string> = {
   sketch: 'Sketch',
+  import: 'Import',
   extrude: 'Extrude',
   revolve: 'Revolve',
   fillet: 'Fillet',
@@ -71,9 +73,12 @@ interface Props {
   /** change the studio without an undo step (derived updates, such as converted edges following the model) */
   sync: (fn: (ps: PartStudio) => PartStudio) => void;
   onHint: (text: string) => void;
+  onToast?: (text: string) => void;
 }
 
-export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync, onHint }: Props) {
+export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync, onHint, onToast }: Props) {
+  const stepInput = useRef<HTMLInputElement>(null);
+  const [importing, setImporting] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [result, setResult] = useState<RebuildResult | null>(null);
   const [building, setBuilding] = useState(true);
@@ -454,6 +459,8 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
           draft = { ...base, type, ref: circle ? { circle } : {}, mode: 'pitch', height: 20, pitch: 5, turns: 4, fitHeight: true, startAngle: 0 };
           break;
         }
+        default:
+          return;
       }
       setSelParts([]);
       setSelPlane(null);
@@ -486,6 +493,35 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     setEditing(null);
   }, [commit]);
   const cancel = useCallback(() => setEditing(null), []);
+
+  /** Import STEP files as Import features at the rollback bar: their solids become parts to build on. */
+  const importFiles = async (files: FileList | File[]) => {
+    for (const file of Array.from(files)) {
+      if (!/\.(step|stp)$/i.test(file.name)) {
+        onToast?.(`${file.name} is not a STEP file (.step or .stp)`);
+        continue;
+      }
+      setImporting(file.name);
+      try {
+        const bytes = await file.arrayBuffer();
+        const fileId = uid('stp');
+        const res = await kernel.importStep(bytes, file.name, fileId);
+        await storeStepBytes(fileId, bytes);
+        const name = file.name.replace(/\.(step|stp)$/i, '');
+        commit((p) => {
+          const at = endIndex(p);
+          const features = [...p.features];
+          features.splice(at, 0, { id: uid('f'), type: 'import', name, file: fileId, fileName: file.name });
+          return { ...p, features, rollback: p.rollback == null ? null : p.rollback + 1 };
+        });
+        onToast?.(`Imported ${file.name}: ${res.occurrences.length} part${res.occurrences.length === 1 ? '' : 's'}`);
+      } catch (err) {
+        onToast?.(`Could not import ${file.name}: ${err instanceof Error ? err.message : err}`);
+      } finally {
+        setImporting(null);
+      }
+    }
+  };
 
   // ---------- sketch mode ----------
   const sketchId = isSketching ? editing!.draft.id : null;
@@ -842,7 +878,8 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       { id: 'plane', label: 'Plane', icon: 'plane', onClick: () => start('plane') },
       { id: 'helix', label: 'Helix', icon: 'helix', onClick: () => start('helix') },
     ],
-  ] as ToolDef[][]).map((g) => g.map((t) => ({ ...t, active: draft?.type === t.id, disabled: !!editing && !t.soon })));
+    [{ id: 'import', label: importing ? `Importing ${importing}…` : 'Import STEP', icon: 'import', disabled: !!importing, onClick: () => stepInput.current?.click() }],
+  ] as ToolDef[][]).map((g) => g.map((t) => ({ ...t, active: draft?.type === t.id, disabled: t.disabled || (!!editing && !t.soon) })));
 
   const sk = sketcher.current;
   const setTool = (t: SketchTool) => sk?.setTool(t);
@@ -896,6 +933,13 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     let body: React.ReactNode = null;
     let canOk = true;
     switch (draft.type) {
+      case 'import':
+        body = (
+          <div className="fd-note">
+            {draft.fileName}. Imported parts have no feature history: sketch on their faces and add features to keep modeling.
+          </div>
+        );
+        break;
       case 'sketch': {
         const pick = !!editing.pickPlane;
         canOk = !pick;
@@ -1245,6 +1289,17 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       <Toolbar groups={isSketching ? sketchTools : modelTools} target={toolbarEl} compact={isSketching} />
       {panel}
       {banner}
+      <input
+        ref={stepInput}
+        type="file"
+        accept=".step,.stp"
+        multiple
+        hidden
+        onChange={(e) => {
+          if (e.target.files?.length) importFiles(e.target.files);
+          e.target.value = '';
+        }}
+      />
     </>
   );
 }

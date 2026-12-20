@@ -4,6 +4,7 @@
 import * as R from 'replicad';
 import { PLANES } from './planes.js';
 import { arcPoint, entityEnds, fitEdge, sampleEntity, splineBeziers } from './sketchGeom.js';
+import { stepStructure } from './stepStructure.js';
 
 export { PLANES };
 
@@ -203,7 +204,7 @@ export function projectLinked(sk, frame, bodies) {
 const toPlane = (fr) => new R.Plane(fr.o, fr.x, fr.n);
 
 // ---------- feature replay ----------
-export function rebuild(features, { upTo = features.length } = {}) {
+export function rebuild(features, { upTo = features.length, imports = new Map() } = {}) {
   const bodies = []; // {id, name, shape}
   const status = {};
   const byId = Object.fromEntries(features.map((f) => [f.id, f]));
@@ -226,6 +227,11 @@ export function rebuild(features, { upTo = features.length } = {}) {
         sketchProfiles(sk);
         const lost = f.ents.filter((e) => e.src && projected?.[e.id] === null).map((e) => e.id);
         status[f.id] = { ok: true, frame, ...(projected ? { projected } : {}), ...(lost.length ? { warning: 'A converted edge is missing from the model; it keeps its last shape.' } : {}) };
+        continue;
+      }
+      if (f.type === 'import') {
+        bodies.push(...importBodies(f, imports.get(f.file)));
+        status[f.id] = { ok: true };
         continue;
       }
       if (f.type === 'plane') {
@@ -621,7 +627,11 @@ function meshTolerance(shape) {
  * faceGroups map triangle ranges to shape.faces indices (used for shell picking).
  */
 export function meshBodies(bodies) {
-  return bodies.map((b) => meshShape(b.shape, b.id, b.name));
+  return bodies.map((b) => {
+    const m = meshShape(b.shape, b.id, b.name);
+    if (b.color) m.color = b.color;
+    return m;
+  });
 }
 
 /** Helixes and other curves: one Float32 line list each. */
@@ -743,19 +753,108 @@ function circleCenter(a, b, c) {
 
 // ---------- STEP import ----------
 /**
- * Reads a STEP file and returns one meshed part per solid, in the file's own coordinates (mm),
- * so an imported assembly keeps its layout. Shapes with no solids (surfaces only) come in as one part.
+ * Reads a STEP file into its distinct solids, each in its own coordinates (mm), plus every placed
+ * copy of them. Names, colours and the assembly tree come from the file's text (stepStructure.js);
+ * each solid is then translated on its own, so repeated parts (bolts, nuts) are read once.
+ * Returns { solids: Map(partId -> {shape, name, color}), occurrences: [{part, T, path}], assembly, rootName }.
+ * Files the structure reader cannot follow fall back to one part per solid, in file coordinates.
  */
-export async function importStep(bytes, fileName = 'Imported') {
-  const shape = await R.importSTEP(new Blob([bytes]));
+export function readStep(bytes) {
+  const oc = R.getOC();
+  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let st = null;
+  try { st = stepStructure(new TextDecoder('latin1').decode(data)); } catch { st = null; }
+  const path = `/rs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}.step`;
+  oc.FS.writeFile(path, data);
+  const reader = new oc.STEPControl_Reader();
+  try {
+    const status = reader.ReadFile(path);
+    if (status !== oc.IFSelect_ReturnStatus.IFSelect_RetDone) throw new Error('Could not read this STEP file');
+    const solids = new Map();
+    if (st && st.solids.length) {
+      for (const s of st.solids) {
+        try {
+          reader.ClearShapes();
+          const progress = new oc.Message_ProgressRange();
+          const n = reader.TransferList(reader.GiveList('#' + s.id, ''), progress);
+          progress.delete();
+          if (!n) continue;
+          solids.set('s' + s.id, { shape: R.cast(reader.OneShape()), name: s.name, color: s.color });
+        } catch { /* skip a solid OpenCascade cannot translate */ }
+      }
+    }
+    if (solids.size) {
+      const occurrences = st.occurrences.filter((o) => solids.has('s' + o.solid)).map((o) => ({ part: 's' + o.solid, T: o.T, path: o.path }));
+      return { solids, occurrences, assembly: st.assembly, rootName: st.rootName };
+    }
+    // fallback: the whole file, one part per solid, as laid out in the file
+    reader.ClearShapes();
+    reader.TransferRoots(new oc.Message_ProgressRange());
+    const shape = R.cast(reader.OneShape());
+    let list = [];
+    try { list = shape.solids; } catch { list = []; }
+    if (!list.length) list = [shape];
+    const I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    list.forEach((sh, i) => solids.set('p' + i, { shape: sh, name: null, color: null }));
+    return { solids, occurrences: list.map((_, i) => ({ part: 'p' + i, T: I, path: [] })), assembly: false, rootName: null };
+  } finally {
+    try { oc.FS.unlink(path); } catch { /* gone */ }
+    reader.delete();
+  }
+}
+
+/**
+ * Meshes a STEP file for the app: { parts: MeshPart[] (distinct solids, own coordinates, with colour),
+ * occurrences, assembly, rootName }. Unnamed solids are called after the file.
+ */
+export function importStep(bytes, fileName = 'Imported') {
+  const read = readStep(bytes);
+  const result = meshStep(read, fileName);
+  for (const s of read.solids.values()) try { s.shape.delete(); } catch { /* already freed */ }
+  return result;
+}
+
+/** importStep() for a file already read with readStep(); the solids are kept. */
+export function meshStep(read, fileName = 'Imported') {
   const base = String(fileName).replace(/\.(step|stp)$/i, '');
-  let solids = [];
-  try { solids = shape.solids; } catch { solids = []; }
-  const list = solids.length ? solids : [shape];
-  const parts = list.map((s, i) => meshShape(s, 'p' + i, list.length === 1 ? base : `${base} ${i + 1}`));
-  for (const s of list) if (s !== shape) try { s.delete(); } catch { /* already freed */ }
-  try { shape.delete(); } catch { /* already freed */ }
-  return parts;
+  const entries = [...read.solids.entries()];
+  const parts = entries.map(([id, s], i) => {
+    const m = meshShape(s.shape, id, s.name || (entries.length === 1 ? base : `${base} ${i + 1}`));
+    if (s.color) m.color = s.color;
+    return m;
+  });
+  return { parts, occurrences: read.occurrences, assembly: read.assembly, rootName: read.rootName || base };
+}
+
+/** A shape moved by a column-major 4x4 rigid transform (mm). */
+export function placeShape(shape, T) {
+  const oc = R.getOC();
+  const t = new oc.gp_Trsf();
+  t.SetValues(T[0], T[4], T[8], T[12], T[1], T[5], T[9], T[13], T[2], T[6], T[10], T[14]);
+  const loc = new oc.TopLoc_Location(t);
+  const moved = R.cast(shape.wrapped.Moved(loc, false));
+  t.delete();
+  loc.delete();
+  return moved;
+}
+
+/** Bodies an Import feature adds: every placed copy of every solid, named like the file's parts. */
+function importBodies(f, data) {
+  if (!data) throw new Error('The imported file is not loaded. Import it again.');
+  const count = new Map();
+  const out = [];
+  for (const o of data.occurrences) {
+    const s = data.solids.get(o.part);
+    if (!s) continue;
+    if (f.parts && !f.parts.includes(o.part)) continue;
+    const k = (count.get(o.part) || 0) + 1;
+    count.set(o.part, k);
+    const total = data.occurrences.filter((x) => x.part === o.part).length;
+    const name = (s.name || 'Part') + (total > 1 ? ` <${k}>` : '');
+    out.push({ id: `${f.id}:${o.part}${k > 1 ? '#' + k : ''}`, name, shape: placeShape(s.shape.clone(), o.T), color: s.color });
+  }
+  if (!out.length) throw new Error('The imported file has no solids');
+  return out;
 }
 
 // wasm: a URL string, or bytes already fetched (so the page can show download progress)

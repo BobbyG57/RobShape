@@ -30,6 +30,24 @@ export interface MeshPart {
   faceKinds?: string[];
   edgeKinds?: string[];
   connectors: Connector[];
+  /** Colour from an imported file (r, g, b in 0..1, sRGB). */
+  color?: [number, number, number];
+}
+
+/** One placed copy of an imported solid: column-major 4x4 transform (mm) and the assemblies above it. */
+export interface StepOccurrence {
+  part: string;
+  T: number[];
+  path: string[];
+}
+
+/** A STEP file as the kernel reads it: each distinct solid once, in its own coordinates, plus where its copies sit. */
+export interface StepImport {
+  parts: MeshPart[];
+  occurrences: StepOccurrence[];
+  /** the file has an assembly tree */
+  assembly: boolean;
+  rootName: string;
 }
 
 /** A sketch plane in world space: origin, in-plane x and y axes, normal. */

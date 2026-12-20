@@ -125,7 +125,7 @@ export function AssemblyEditor(p: Props) {
       if (connId.startsWith('mc:')) {
         const mc = mcs.get(connId.slice(3));
         if (!mc || mc.inst !== instId) return undefined;
-        const base = implicitConn(instId, mc.base);
+        const base = mc.frame ? { id: 'frame', name: mc.name, ...mc.frame } : implicitConn(instId, mc.base);
         return base ? explicitConnector(mc, base) : undefined;
       }
       return implicitConn(instId, connId);
@@ -155,7 +155,7 @@ export function AssemblyEditor(p: Props) {
       asm.instances.flatMap((inst) => {
         const mesh = meshOf(inst);
         if (!mesh) return [];
-        const object = buildPartObject(mesh, { color: inst.source.kind === 'import' ? 0xbfc8d4 : undefined });
+        const object = buildPartObject(mesh, { color: inst.source.kind === 'import' && !mesh.color ? 0xbfc8d4 : undefined });
         object.matrixAutoUpdate = false;
         object.userData.instanceId = inst.id;
         return [{ id: inst.id, object }];
@@ -364,7 +364,7 @@ export function AssemblyEditor(p: Props) {
         if (!mc.picking) return true;
         const h = pickConnector(e, false);
         if (h) {
-          setMcDraft({ ...mc, picking: false, mc: { ...mc.mc, inst: h.inst, base: h.conn } });
+          setMcDraft({ ...mc, picking: false, mc: { ...mc.mc, inst: h.inst, base: h.conn, frame: undefined } });
           setHoverConn(null);
         }
         return true;
@@ -571,7 +571,7 @@ export function AssemblyEditor(p: Props) {
    * keep their own layout (STEP files) or are laid out side by side, and then follow the pointer until a click
    * drops them.
    */
-  const insertParts = (list: PartInfo[], keepLayout: boolean, base: Assembly) => {
+  const insertParts = (list: PartInfo[], keepLayout: boolean, base: Assembly, placements?: number[][]) => {
     const names = base.instances.map((i) => i.name);
     const added: Instance[] = [];
     const box = new THREE.Box3();
@@ -580,7 +580,7 @@ export function AssemblyEditor(p: Props) {
       let n = 1;
       while (names.includes(`${part.name} <${n}>`)) n++;
       names.push(`${part.name} <${n}>`);
-      let T = new THREE.Matrix4();
+      let T = keepLayout && placements?.[added.length] ? new THREE.Matrix4().fromArray(placements[added.length]) : new THREE.Matrix4();
       const bb = part.mesh ? new THREE.Box3().setFromArray(part.mesh.vertices) : null;
       if (!keepLayout && bb) {
         T = new THREE.Matrix4().makeTranslation(shift - bb.min.x, 0, 0);
@@ -591,10 +591,10 @@ export function AssemblyEditor(p: Props) {
     }
     return { asm: { ...base, instances: [...base.instances, ...added] }, added, box };
   };
-  const insertAndPlace = (list: PartInfo[], keepLayout: boolean, docFn?: (d: RsDocument) => RsDocument) => {
+  const insertAndPlace = (list: PartInfo[], keepLayout: boolean, docFn?: (d: RsDocument) => RsDocument, placements?: number[][]) => {
     finishPlacing();
     const first = asm.instances.length === 0;
-    const r = insertParts(list, keepLayout, asm);
+    const r = insertParts(list, keepLayout, asm, placements);
     p.commitDoc((d) => withAsm(() => r.asm)(docFn ? docFn(d) : d));
     // select what came in, so Fix or Group (e.g. to keep a STEP file's layout) is one click away
     setSelected(r.added.map((i) => i.id));
@@ -626,13 +626,17 @@ export function AssemblyEditor(p: Props) {
       }
       setImporting(file.name);
       try {
-        const meshes = await kernel.importStep(await file.arrayBuffer(), file.name);
+        const res = await kernel.importStep(await file.arrayBuffer(), file.name);
+        const meshes = res.parts;
         const id = uid('imp');
         await storeImport(id, meshes);
         const name = file.name.replace(/\.(step|stp)$/i, '');
-        const infos: PartInfo[] = meshes.map((m: MeshPart) => ({ source: { kind: 'import', file: id, part: m.id }, name: m.name, mesh: m }));
-        insertAndPlace(infos, true, (d) => ({ ...d, imports: [...d.imports, { id, name, fileName: file.name, parts: meshes.map((m) => ({ id: m.id, name: m.name })) }] }));
-        p.onToast(`Imported ${file.name}: ${meshes.length} part${meshes.length === 1 ? '' : 's'}`);
+        // one instance per placed copy in the file, at the file's placement
+        const info = new Map(meshes.map((m: MeshPart): [string, PartInfo] => [m.id, { source: { kind: 'import', file: id, part: m.id }, name: m.name, mesh: m }]));
+        const occ = res.occurrences.filter((o) => info.has(o.part));
+        const imported = { id, name, fileName: file.name, parts: meshes.map((m) => ({ id: m.id, name: m.name })), occurrences: res.occurrences };
+        insertAndPlace(occ.map((o) => info.get(o.part)!), true, (d) => ({ ...d, imports: [...d.imports, imported] }), occ.map((o) => o.T));
+        p.onToast(`Imported ${file.name}: ${occ.length} part${occ.length === 1 ? '' : 's'}${occ.length > meshes.length ? ` (${meshes.length} different)` : ''}`);
       } catch (err) {
         p.onToast(`Could not import ${file.name}: ${err instanceof Error ? err.message : err}`);
       } finally {
@@ -933,7 +937,7 @@ export function AssemblyEditor(p: Props) {
       <DialogFrame icon="mateConnector" name={mc.name} onName={(name) => updMc({ name })} canOk={!!mc.base} onOk={acceptMateConnector} onCancel={cancelMateConnector}>
         <button className={'fd-pick' + (mcDraft.picking ? ' on' : '')} onClick={() => setMcDraft({ ...mcDraft, picking: true })}>
           <span><i className="swatch" style={{ background: '#2b6fdb' }} />Origin</span>
-          <span className="v">{mc.base ? connName({ inst: mc.inst, conn: mc.base }) : mcDraft.picking ? 'Click a point on a part' : 'Not selected'}</span>
+          <span className="v">{mc.frame ? 'Imported position (click a point to replace it)' : mc.base ? connName({ inst: mc.inst, conn: mc.base }) : mcDraft.picking ? 'Click a point on a part' : 'Not selected'}</span>
         </button>
         <div className="fd-row">
           <button className={'btn small' + (mc.flip ? ' on' : '')} onClick={() => updMc({ flip: !mc.flip })}>{icons.flip} Flip primary</button>

@@ -52,6 +52,8 @@ export interface PartObjectOptions {
 /** A THREE.Group for one part: a mesh (userData.part = the MeshPart) plus its edges. */
 export function buildPartObject(m: MeshPart, opts: PartObjectOptions = {}): THREE.Group {
   const g = new THREE.Group();
+  const fileColor = m.color ? new THREE.Color().setRGB(m.color[0], m.color[1], m.color[2], THREE.SRGBColorSpace).getHex() : undefined;
+  opts = { ...opts, color: opts.color ?? fileColor };
   const mat = new THREE.MeshStandardMaterial({
     color: opts.color ?? COLORS.part,
     metalness: 0.05,
@@ -63,7 +65,7 @@ export function buildPartObject(m: MeshPart, opts: PartObjectOptions = {}): THRE
   });
   const mesh = new THREE.Mesh(facesOf(m), mat);
   mesh.userData.part = m;
-  if (opts.color) mesh.userData.baseColor = opts.color;
+  if (opts.color != null) mesh.userData.baseColor = opts.color;
   g.add(mesh);
   const edgeMat = new THREE.LineBasicMaterial({ color: COLORS.edge });
   if (opts.pickableEdges) {

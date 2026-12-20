@@ -1,0 +1,226 @@
+/**
+ * Document model. A document holds tabs (Part Studios and Assemblies) and the STEP files
+ * imported into it. Everything here is plain JSON so it can be saved, undone and exported.
+ * Feature JSON is what the kernel replays (src/kernel/kernel.js).
+ */
+
+export type PlaneId = 'XY' | 'XZ' | 'YZ';
+export type Vec2 = [number, number];
+
+export interface SketchEntity {
+  id: string;
+  t: 'line' | 'rect' | 'circle';
+  /** line: [start, end]; rect: two opposite corners */
+  p?: [Vec2, Vec2];
+  /** circle centre and radius */
+  c?: Vec2;
+  r?: number;
+  /** driving dimensions: line length, rect width/height, circle diameter */
+  d?: number;
+  dw?: number;
+  dh?: number;
+  dd?: number;
+  /** construction geometry (Q) never makes profiles */
+  construction?: boolean;
+}
+
+interface FeatureBase {
+  id: string;
+  name: string;
+  suppressed?: boolean;
+}
+export interface SketchFeature extends FeatureBase {
+  type: 'sketch';
+  plane: PlaneId;
+  offset: number;
+  /** id of a Plane feature this sketch sits on (overrides plane/offset) */
+  planeRef?: string;
+  ents: SketchEntity[];
+  /** show the sketch after it has been consumed by a feature */
+  show?: boolean;
+}
+export type BodyOp = 'new' | 'add' | 'remove' | 'intersect';
+export interface ExtrudeFeature extends FeatureBase {
+  type: 'extrude';
+  sketch: string;
+  depth: number;
+  flip?: boolean;
+  symmetric?: boolean;
+  op: BodyOp;
+}
+export interface RevolveFeature extends FeatureBase {
+  type: 'revolve';
+  sketch: string;
+  /** 'x' | 'y' (sketch axes) or the id of a sketch line */
+  axis: string;
+  angle: number;
+  op: BodyOp;
+}
+export interface EdgeRef { b: string; e: number }
+export interface FaceRef { b: string; f: number }
+export interface FilletFeature extends FeatureBase {
+  type: 'fillet' | 'chamfer';
+  radius: number;
+  edges: EdgeRef[];
+}
+export interface ShellFeature extends FeatureBase {
+  type: 'shell';
+  thickness: number;
+  outward?: boolean;
+  faces: FaceRef[];
+}
+export interface BooleanFeature extends FeatureBase {
+  type: 'boolean';
+  op: 'union' | 'subtract' | 'intersect';
+  targets: string[];
+  tools: string[];
+  keepTools?: boolean;
+}
+export interface PlaneFeature extends FeatureBase {
+  type: 'plane';
+  base: PlaneId;
+  offset: number;
+}
+export type Feature =
+  | SketchFeature
+  | ExtrudeFeature
+  | RevolveFeature
+  | FilletFeature
+  | ShellFeature
+  | BooleanFeature
+  | PlaneFeature;
+export type FeatureType = Feature['type'];
+
+export interface PartStudio {
+  kind: 'partStudio';
+  id: string;
+  name: string;
+  features: Feature[];
+  /** Features at index >= rollback are rolled back (not built). null = at the end. */
+  rollback: number | null;
+}
+
+/** Where an assembly instance's geometry comes from. */
+export type PartSource =
+  | { kind: 'studio'; tab: string; part: string }
+  | { kind: 'import'; file: string; part: string };
+
+export const sourceKey = (s: PartSource) => (s.kind === 'studio' ? `studio:${s.tab}:${s.part}` : `import:${s.file}:${s.part}`);
+
+export interface Instance {
+  id: string;
+  name: string;
+  source: PartSource;
+  fixed: boolean;
+  /** Column-major 4x4 transform, same as THREE.Matrix4.elements. */
+  T: number[];
+}
+
+export type MateType = 'fastened' | 'revolute' | 'slider' | 'planar';
+export interface MateRef { inst: string; conn: string }
+export interface Mate {
+  id: string;
+  name: string;
+  type: MateType;
+  a: MateRef;
+  b: MateRef;
+  flip: boolean;
+  rot90: number;
+  /** revolute: angle (deg); slider: distance (mm); planar: rotation about the normal (deg) */
+  value: number;
+  min?: number;
+  max?: number;
+  /** planar: in-plane offsets (mm) */
+  u?: number;
+  v?: number;
+  suppressed?: boolean;
+}
+
+/** A rigid group: members keep the placement they had relative to members[0] when grouped. */
+export interface Group {
+  id: string;
+  name: string;
+  members: string[];
+  /** member id -> column-major transform relative to members[0] */
+  rel: Record<string, number[]>;
+  suppressed?: boolean;
+}
+
+export interface Assembly {
+  kind: 'assembly';
+  id: string;
+  name: string;
+  instances: Instance[];
+  mates: Mate[];
+  groups: Group[];
+}
+
+export type Tab = PartStudio | Assembly;
+
+/** A STEP file imported into the document. Its meshes live in IndexedDB (see store.ts). */
+export interface ImportedFile {
+  id: string;
+  name: string;
+  fileName: string;
+  parts: { id: string; name: string }[];
+}
+
+export interface RsDocument {
+  version: 1;
+  name: string;
+  tabs: Tab[];
+  imports: ImportedFile[];
+}
+
+let counter = 0;
+export const uid = (p: string) => `${p}_${Date.now().toString(36)}${(counter++).toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+
+export function nextName(base: string, existing: string[]) {
+  let n = 1;
+  while (existing.includes(`${base} ${n}`)) n++;
+  return `${base} ${n}`;
+}
+
+export const endIndex = (ps: PartStudio) => (ps.rollback == null ? ps.features.length : ps.rollback);
+
+export function emptyPartStudio(name: string): PartStudio {
+  return { kind: 'partStudio', id: uid('ps'), name, features: [], rollback: null };
+}
+
+export function emptyAssembly(name: string): Assembly {
+  return { kind: 'assembly', id: uid('asm'), name, instances: [], mates: [], groups: [] };
+}
+
+/** Starter document: a sample bracket Part Studio and an empty assembly. */
+export function starterDocument(): RsDocument {
+  const ps: PartStudio = {
+    kind: 'partStudio',
+    id: uid('ps'),
+    name: 'Part Studio 1',
+    rollback: null,
+    features: [
+      { id: 'sk1', type: 'sketch', name: 'Sketch 1', plane: 'XY', offset: 0, ents: [
+        { id: 'r1', t: 'rect', p: [[-40, -25], [40, 25]], dw: 80, dh: 50 },
+        { id: 'c1', t: 'circle', c: [-25, -10], r: 5, dd: 10 },
+        { id: 'c2', t: 'circle', c: [25, -10], r: 5, dd: 10 },
+      ] },
+      { id: 'ex1', type: 'extrude', name: 'Extrude 1', sketch: 'sk1', depth: 10, op: 'new' },
+      { id: 'sk2', type: 'sketch', name: 'Sketch 2', plane: 'XY', offset: 10, ents: [{ id: 'r2', t: 'rect', p: [[-40, 15], [40, 25]], dw: 80, dh: 10 }] },
+      { id: 'ex2', type: 'extrude', name: 'Extrude 2', sketch: 'sk2', depth: 40, op: 'add' },
+      { id: 'sk3', type: 'sketch', name: 'Sketch 3', plane: 'XZ', offset: 0, ents: [{ id: 'c3', t: 'circle', c: [0, 32], r: 9, dd: 18 }] },
+      { id: 'ex3', type: 'extrude', name: 'Extrude 3', sketch: 'sk3', depth: 100, symmetric: true, op: 'remove' },
+    ],
+  };
+  return { version: 1, name: 'Untitled document', tabs: [ps, emptyAssembly('Assembly 1')], imports: [] };
+}
+
+/** Repair a document loaded from storage or a file, so older or hand-edited JSON still opens. */
+export function normalizeDocument(raw: unknown): RsDocument {
+  const d = raw as Partial<RsDocument> | null;
+  if (!d || !Array.isArray(d.tabs) || !d.tabs.length) throw new Error('Not a RobShape document');
+  const tabs = d.tabs.map((t): Tab => {
+    if (t.kind === 'assembly') return { ...emptyAssembly(t.name), ...t, groups: t.groups ?? [] };
+    return { ...emptyPartStudio(t.name), ...t, rollback: (t as PartStudio).rollback ?? null };
+  });
+  return { version: 1, name: d.name || 'Untitled document', tabs, imports: d.imports ?? [] };
+}

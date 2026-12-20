@@ -1,0 +1,86 @@
+import { useEffect, useRef, useState } from 'react';
+import { icons } from './icons';
+import type { KernelState } from '../kernel/types';
+
+interface Props {
+  docName: string;
+  onRename: (name: string) => void;
+  kernel: KernelState;
+  onNew: () => void;
+  onOpen: () => void;
+  onDownload: () => void;
+}
+
+export function TopBar({ docName, onRename, kernel, onNew, onOpen, onDownload }: Props) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(docName);
+  const [menu, setMenu] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: MouseEvent) => !menuRef.current?.contains(e.target as Node) && setMenu(false);
+    window.addEventListener('mousedown', close);
+    return () => window.removeEventListener('mousedown', close);
+  }, [menu]);
+
+  const commit = () => {
+    setEditing(false);
+    const n = draft.trim();
+    if (n) onRename(n);
+    else setDraft(docName);
+  };
+
+  const mb = (n: number) => (n / 1048576).toFixed(0);
+  const kstat =
+    kernel.phase === 'ready' ? { cls: 'ok', text: 'Kernel ready', title: `Geometry kernel started in ${(kernel.ms / 1000).toFixed(1)} s` }
+    : kernel.phase === 'failed' ? { cls: 'bad', text: 'Kernel failed', title: kernel.error }
+    : { cls: 'busy', text: kernel.compiling ? 'Starting kernel…' : `Loading kernel ${mb(kernel.got)}${kernel.total ? '/' + mb(kernel.total) : ''} MB`, title: 'OpenCascade geometry kernel, about 22 MB, cached after the first visit' };
+
+  return (
+    <header className="topbar">
+      <div className="docbar">
+        <div className="brand">
+          {icons.logo}
+          <span className="brand-name">
+            Rob<b>Shape</b>
+          </span>
+        </div>
+        <div className="doc-menu" ref={menuRef}>
+          <button className="doc-menu-btn" title="Document menu" onClick={() => setMenu(!menu)}>{icons.menu}</button>
+          {menu && (
+            <div className="tab-menu doc-menu-list">
+              <button onClick={() => { setMenu(false); onNew(); }}>{icons.newDoc} New document</button>
+              <button onClick={() => { setMenu(false); onOpen(); }}>{icons.upload} Open document file…</button>
+              <button onClick={() => { setMenu(false); onDownload(); }}>{icons.download} Download document file</button>
+            </div>
+          )}
+        </div>
+        <div className="doc-title">
+          {editing ? (
+            <input
+              autoFocus
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={commit}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commit();
+                if (e.key === 'Escape') { setDraft(docName); setEditing(false); }
+              }}
+            />
+          ) : (
+            <button className="doc-name" title="Rename document" onClick={() => { setDraft(docName); setEditing(true); }}>
+              {docName}
+            </button>
+          )}
+          <span className="doc-branch">Main</span>
+        </div>
+        <div className="docbar-right">
+          <span className={'kernel-chip ' + kstat.cls} title={kstat.title}>{kstat.text}</span>
+          <span className="unit-chip" title="Document units">mm</span>
+          <div className="avatar" title="Robert">R</div>
+        </div>
+      </div>
+    </header>
+  );
+}

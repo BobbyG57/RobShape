@@ -1,3 +1,46 @@
 # RobShape
 
-A stripped-down, Onshape-style CAD tool in the browser with a blue palette.
+A stripped-down, Onshape-style CAD tool in the browser, with a blue palette. A document holds
+**Part Studio** and **Assembly** tabs (add with **+**, double-click to rename, drag to reorder).
+
+- **Part Studio**: sketch on Top / Front / Right or a Plane feature (line, rectangle, circle, construction with Q,
+  driving dimensions), then Extrude, Revolve, Fillet, Chamfer, Shell, Boolean and Plane. Real B-rep geometry from
+  OpenCascade (Replicad) in a Web Worker. Feature list with edit, suppress, delete and a rollback bar.
+- **Assembly**: Insert parts from any Part Studio, or **Import STEP** (toolbar, Insert dialog, or drop files on the
+  view; one part per solid, file layout kept). Fastened, Slider and Planar mates (Revolute is in the mate dialog),
+  Fix, Group, drag parts along their free motion.
+- Undo / redo (Ctrl+Z / Ctrl+Y), autosave in the browser (IndexedDB), download / open the document as JSON.
+
+Toolbar buttons that are greyed out are on the plan but not built yet (sweep, draft, split, helix, the remaining
+sketch tools and the sketch constraints).
+
+```
+npm install
+npm run dev           # local dev server
+npm run build         # type check + production build to dist/
+npm run test:kernel   # kernel smoke test in Node (rebuild, shell, boolean, STEP round trip)
+```
+
+## Layout
+
+| Folder | What lives there |
+| --- | --- |
+| `src/App.tsx` | Workspace: document + undo history, tab bar, toolbar/panel slots, autosave. Mounts one editor per active tab. |
+| `src/model/` | `document.ts` (all JSON types: tabs, features, instances, mates, groups, imports), `history.ts` (undo), `store.ts` (IndexedDB), `useParts.ts` (Part Studio builds and imported meshes an assembly can use). |
+| `src/kernel/` | `kernel.js` (feature replay, meshing, mate connectors, STEP import; framework-free, also runs in Node), `worker.js`, `client.ts` (one shared worker, cached rebuilds). |
+| `src/viewer/` | Shared three.js `Viewer` (Onshape mouse mapping, view cube, picking hooks via `viewer.interaction`, `overlay` group), `meshObject.ts`. |
+| `src/partstudio/` | `PartStudioEditor.tsx` (toolbars, feature dialogs, picking), `sketcher.ts` (sketch mode), `FeatureList.tsx`. |
+| `src/assembly/` | `AssemblyEditor.tsx` (insert, import, mate dialog, drag, fix, group), `solver.ts` (mate graph solve, UI-free). |
+| `src/ui/` | Shared toolbar, dialog frame and list pieces. |
+| `src/theme/tokens.css` | Palette and design tokens. |
+
+### Where to extend
+- **New sketch tool or constraint**: `src/partstudio/sketcher.ts` (tool modes, entity types) and the
+  sketch toolbar in `PartStudioEditor.tsx` (`sketchTools`, flip `soon` off). New entity types also need a
+  profile in `sketchProfiles()` in `src/kernel/kernel.js`.
+- **New part feature**: add its type to `Feature` in `src/model/document.ts`, replay it in `rebuild()` in
+  `kernel.js`, and add a toolbar entry plus dialog case in `PartStudioEditor.tsx`.
+- **New mate**: add the type to `MateType`, its motion to `motion()` and `MATE_DOF` in `solver.ts`, and a toolbar entry in `AssemblyEditor.tsx`.
+
+Conventions: Z up, millimetres, Top = XY, Front = XZ, Right = YZ. Instance and group transforms are column-major 4×4 arrays (three.js order).
+Mates default to the two connectors' Z axes opposed (face against face); Flip aligns them. Closed mate loops are checked and flagged, not solved.

@@ -1,5 +1,5 @@
 // The app's IndexedDB database, shared by the page (store.ts) and the kernel worker.
-//   docs     the current document JSON
+//   docs     the documents library index ("library") and each document ("doc:<id>"), see library.ts
 //   imports  meshed parts per imported file
 //   steps    the original STEP bytes per imported file (Part Studio Import features rebuild from them)
 const NAME = 'robshape';

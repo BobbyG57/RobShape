@@ -240,3 +240,20 @@ input, select { font: inherit; color: inherit; }
 /* tab reordering */
 .tab.drop-before { box-shadow: inset 3px 0 0 var(--rs-primary); }
 .tab.drop-after { box-shadow: inset -3px 0 0 var(--rs-primary); }
+
+/* sketch mode: banner naming the active sketch plane, inference badges, constraint glyphs */
+.sk-banner { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--rs-blue-900); background: rgba(255,255,255,.95); border: 1px solid var(--rs-blue-200); border-left: 3px solid var(--rs-primary); padding: 5px 10px; border-radius: var(--rs-radius); box-shadow: var(--rs-shadow); white-space: nowrap; }
+.sk-banner.picking { border-left-color: #e0a100; color: var(--rs-gray-700); }
+.sk-banner .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--rs-primary); box-shadow: 0 0 0 3px var(--rs-blue-100); }
+.sk-banner b { font-weight: 600; }
+.sk-fade { display: flex; align-items: center; gap: 4px; color: var(--rs-gray-700); border-left: 1px solid var(--rs-border); padding-left: 10px; cursor: pointer; }
+.sk-infer { position: absolute; left: 0; top: 0; z-index: 6; pointer-events: none; display: flex; gap: 2px; }
+.sk-infer[hidden] { display: none; }
+.sk-infer span { display: grid; place-items: center; width: 18px; height: 18px; background: white; border: 1px solid #e0a100; border-radius: 3px; }
+.sk-infer svg, .sk-con svg { width: 12px; height: 12px; fill: none; stroke: #b37f00; }
+.sk-infer svg .f, .sk-con svg .f { fill: #b37f00; stroke: none; }
+.sk-con { position: absolute; left: 0; top: 0; pointer-events: auto; display: grid; place-items: center; width: 16px; height: 16px; padding: 0; background: rgba(255,255,255,.9); border: 1px solid var(--rs-blue-200); border-radius: 3px; }
+.sk-con svg { stroke: var(--rs-blue-700); }
+.sk-con svg .f { fill: var(--rs-blue-700); }
+.sk-con:hover { border-color: var(--rs-primary); }
+.sk-con.on { border-color: #e0a100; background: #fff6dc; }

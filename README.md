@@ -3,8 +3,10 @@
 A stripped-down, Onshape-style CAD tool in the browser, with a blue palette. A document holds
 **Part Studio** and **Assembly** tabs (add with **+**, double-click to rename, drag to reorder).
 
-- **Part Studio**: sketch on Top / Front / Right or a Plane feature (line, rectangle, circle, construction with Q,
-  driving dimensions), then Extrude, Revolve, Fillet, Chamfer, Shell, Boolean and Plane. Real B-rep geometry from
+- **Part Studio**: sketch on Top / Front / Right, a Plane feature or any flat face of a part (Sketch asks you to
+  pick one first). Line, rectangle, circle, construction with Q, driving dimensions, Onshape-style inference snapping
+  (points, midpoints, curves, horizontal / vertical, alignment guides) that saves constraints kept by a small solver
+  (`src/partstudio/solver.ts`; H / V on selected lines too). Then Extrude, Revolve, Fillet, Chamfer, Shell, Boolean and Plane. Real B-rep geometry from
   OpenCascade (Replicad) in a Web Worker. Feature list with edit, suppress, delete and a rollback bar.
 - **Assembly**: Insert parts from any Part Studio, or **Import STEP** (toolbar, Insert dialog, or drop files on the
   view; one part per solid, file layout kept). Fastened, Slider and Planar mates (Revolute is in the mate dialog),
@@ -12,7 +14,7 @@ A stripped-down, Onshape-style CAD tool in the browser, with a blue palette. A d
 - Undo / redo (Ctrl+Z / Ctrl+Y), autosave in the browser (IndexedDB), download / open the document as JSON.
 
 Toolbar buttons that are greyed out are on the plan but not built yet (sweep, draft, split, helix, the remaining
-sketch tools and the sketch constraints).
+sketch tools and the remaining sketch constraints).
 
 ```
 npm install

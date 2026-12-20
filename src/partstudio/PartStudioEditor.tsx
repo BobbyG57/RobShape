@@ -8,6 +8,7 @@ import {
   nextName,
   uid,
   type BodyOp,
+  type FaceRef,
   type Feature,
   type FeatureType,
   type PartStudio,
@@ -20,7 +21,7 @@ import { buildPartObject, faceGeometry, faceOfTriangle } from '../viewer/meshObj
 import { DialogFrame, NumberField, Segmented, Toolbar, type ToolDef } from '../ui/Toolbar';
 import { Sketcher, entityLine, SKETCH_COLORS, type SketchTool } from './sketcher';
 import { FeatureList } from './FeatureList';
-import { PLANE_LABEL, PLANE_VIEW, planeMatrix, sketchPlaneOf } from './geometry';
+import { PLANE_LABEL, frameKey, frameMatrix, frameViewDir, isPlanarFace, planeMatrix, sketchFrameOf, sketchPlaneLabel } from './geometry';
 
 export const FEATURE_LABEL: Record<FeatureType, string> = {
   sketch: 'Sketch',
@@ -41,7 +42,17 @@ interface Editing {
   draft: Feature;
   isNew: boolean;
   index: number;
+  /** sketch: waiting for the user to pick a plane or face before drawing */
+  pickPlane?: boolean;
 }
+
+/** A sketch target picked in the view: a default plane, a Plane feature, or a planar face of a part. */
+interface PlaneSel {
+  plane?: PlaneId;
+  planeRef?: string;
+  face?: FaceRef;
+}
+const selKey = (s: PlaneSel | null) => (s ? `${s.plane ?? ''}|${s.planeRef ?? ''}|${s.face ? s.face.b + ':' + s.face.f : ''}` : '');
 
 interface Props {
   ps: PartStudio;
@@ -57,7 +68,9 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
   const [result, setResult] = useState<RebuildResult | null>(null);
   const [building, setBuilding] = useState(true);
   const [selParts, setSelParts] = useState<string[]>([]);
-  const [selPlane, setSelPlane] = useState<{ plane: PlaneId; planeRef?: string } | null>(null);
+  const [selPlane, setSelPlane] = useState<PlaneSel | null>(null);
+  const [hoverPick, setHoverPick] = useState<PlaneSel | null>(null);
+  const [fade, setFade] = useState(false);
   const [sketchUi, setSketchUi] = useState<{ tool: SketchTool; construction: boolean }>({ tool: 'line', construction: false });
   const [boolField, setBoolField] = useState<'targets' | 'tools'>('targets');
   const [planeVisible, setPlaneVisible] = useState<Record<PlaneName, boolean>>({ Top: true, Front: true, Right: true });
@@ -116,7 +129,17 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
   }, [viewer, objects, result]);
   useEffect(() => () => viewer.setBodies([]), [viewer]);
 
-  const isSketching = editing?.draft.type === 'sketch';
+  const pickingPlane = editing?.draft.type === 'sketch' && !!editing.pickPlane;
+  const isSketching = editing?.draft.type === 'sketch' && !editing.pickPlane;
+  useEffect(() => {
+    viewer.setBodiesFaded(isSketching && fade);
+    return () => viewer.setBodiesFaded(false);
+  }, [viewer, isSketching, fade, objects]);
+  useEffect(() => {
+    if (!pickingPlane) setHoverPick(null);
+    viewer.bodyHover = !pickingPlane;
+    return () => { viewer.bodyHover = true; };
+  }, [viewer, pickingPlane]);
   useEffect(() => {
     viewer.setPlanesVisible(!isSketching);
     (Object.keys(planeVisible) as PlaneName[]).forEach((p) => viewer.setPlaneVisible(p, planeVisible[p]));
@@ -124,9 +147,41 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
   }, [viewer, isSketching, planeVisible]);
 
   useEffect(() => {
-    viewer.highlightPlane(selPlane && !selPlane.planeRef ? (PLANE_LABEL[selPlane.plane] as PlaneName) : null);
+    const p = hoverPick?.plane && !hoverPick.planeRef && !hoverPick.face ? hoverPick : selPlane?.plane && !selPlane.planeRef && !selPlane.face ? selPlane : null;
+    viewer.highlightPlane(p ? (PLANE_LABEL[p.plane!] as PlaneName) : null);
     return () => viewer.highlightPlane(null);
-  }, [viewer, selPlane]);
+  }, [viewer, selPlane, hoverPick]);
+
+  // faces: preselected (idle), hovered while picking a sketch plane, and the face being sketched on
+  const activeFace = editing?.draft.type === 'sketch' ? editing.draft.face : undefined;
+  const faceKey = [selKey(editing ? null : selPlane), selKey(hoverPick), activeFace ? activeFace.b + ':' + activeFace.f : '', isSketching].join('/');
+  useEffect(() => {
+    const list: [FaceRef | undefined, number, number][] = [
+      [isSketching ? activeFace : undefined, COLORS.plane, 0.18],
+      [editing ? undefined : selPlane?.face, COLORS.select, 0.5],
+      [hoverPick?.face, COLORS.hover, 0.6],
+    ];
+    const g = new THREE.Group();
+    const mats: THREE.Material[] = [];
+    for (const [ref, color, opacity] of list) {
+      if (!ref) continue;
+      const part = objects.find((o) => o.id === ref.b)?.part;
+      const geo = part && faceGeometry(part, ref.f);
+      if (!geo) continue;
+      const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+      mats.push(mat);
+      const m = new THREE.Mesh(geo, mat);
+      m.renderOrder = 3;
+      g.add(m);
+    }
+    viewer.overlay.add(g);
+    return () => {
+      viewer.overlay.remove(g);
+      g.traverse((c) => (c as THREE.Mesh).geometry?.dispose());
+      mats.forEach((m) => m.dispose());
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewer, objects, faceKey]);
 
   // selection colours: parts list selection, boolean targets/tools
   useEffect(() => {
@@ -198,10 +253,11 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
       if (f.type === 'sketch' && !(editing && editing.draft.id === f.id)) {
         const used = feats.some((o) => (o.type === 'extrude' || o.type === 'revolve') && o.sketch === f.id);
         if (used && !f.show) return;
-        const { plane, offset } = sketchPlaneOf(f, feats);
+        const fr = sketchFrameOf(f, feats, result, result?.bodies);
+        if (!fr) return;
         const sg = new THREE.Group();
         sg.matrixAutoUpdate = false;
-        sg.matrix.copy(planeMatrix(plane, offset));
+        sg.matrix.copy(frameMatrix(fr));
         for (const e of f.ents) sg.add(entityLine(e, e.construction ? SKETCH_COLORS.construction : SKETCH_COLORS.sketch, true));
         g.add(sg);
       }
@@ -215,7 +271,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
         (m.material as THREE.Material | undefined)?.dispose?.();
       });
     };
-  }, [viewer, build, editing, selPlane]);
+  }, [viewer, build, editing, selPlane, result]);
 
   // ---------- starting, accepting, cancelling ----------
   const hasBody = (result?.bodies.length ?? 0) > 0;
@@ -229,9 +285,12 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
       const op: BodyOp = hasBody ? 'add' : 'new';
       const base = { id: uid('f'), name: nextName(FEATURE_LABEL[type], ps.features.map((f) => f.name)) };
       let draft: Feature;
+      let pickPlane = false;
       switch (type) {
         case 'sketch':
-          draft = { ...base, type, plane: selPlane?.plane ?? 'XY', offset: 0, planeRef: selPlane?.planeRef, ents: [] };
+          // like Onshape: a sketch starts by picking its plane or face, unless one is already selected
+          pickPlane = !selPlane;
+          draft = { ...base, type, plane: selPlane?.plane ?? 'XY', offset: 0, planeRef: selPlane?.planeRef, face: selPlane?.face, ents: [], cons: [] };
           break;
         case 'extrude':
           draft = { ...base, type, sketch: lastSketch, depth: 20, op, flip: false, symmetric: false };
@@ -253,11 +312,12 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
           setBoolField(selParts.length ? 'tools' : 'targets');
           break;
         case 'plane':
-          draft = { ...base, type, base: selPlane && !selPlane.planeRef ? selPlane.plane : 'XY', offset: 20 };
+          draft = { ...base, type, base: selPlane?.plane && !selPlane.planeRef ? selPlane.plane : 'XY', offset: 20 };
           break;
       }
       setSelParts([]);
-      setEditing({ draft, isNew: true, index });
+      setSelPlane(null);
+      setEditing({ draft, isNew: true, index, pickPlane });
     },
     [end, ps.features, hasBody, selPlane, selParts],
   );
@@ -289,39 +349,47 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
 
   // ---------- sketch mode ----------
   const sketchId = isSketching ? editing!.draft.id : null;
+  const skFrame = isSketching ? sketchFrameOf(editing!.draft as SketchFeature, build.features, result, result?.bodies) : null;
+  const skFrameKey = frameKey(skFrame);
+  const skFrameRef = useRef(skFrame);
+  skFrameRef.current = skFrame;
+  const hasFrame = !!skFrame;
   useEffect(() => {
-    if (!sketchId) return;
+    if (!sketchId || !hasFrame) return;
     const sk = editingRef.current!.draft as SketchFeature;
-    const { plane, offset } = sketchPlaneOf(sk, ps.features);
-    viewer.setView(PLANE_VIEW[plane]);
-    const s = new Sketcher(viewer, sk.ents, planeMatrix(plane, offset), {
-      onChange: (ents) => setDraft((d) => ({ ...(d as SketchFeature), ents })),
+    const s = new Sketcher(viewer, sk.ents, sk.cons, frameMatrix(skFrameRef.current!), {
+      onChange: (ents, cons) => setDraft((d) => ({ ...(d as SketchFeature), ents, cons })),
       onHint,
       onToolChange: (tool, construction) => setSketchUi({ tool, construction }),
     });
     sketcher.current = s;
+    if (import.meta.env.DEV) (window as unknown as { __sketcher?: Sketcher }).__sketcher = s; // for browser tests
     return () => {
       s.dispose();
       sketcher.current = null;
       onHint('');
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sketchId, viewer]);
+  }, [sketchId, hasFrame, viewer]);
 
-  // follow plane changes made in the sketch dialog
-  const skPlane = isSketching ? sketchPlaneOf(editing!.draft as SketchFeature, ps.features) : null;
-  const skPlaneKey = skPlane ? `${skPlane.plane}:${skPlane.offset}` : '';
+  // follow the sketch plane (picked again, offset changed, face moved by an upstream edit) and look at it
   useEffect(() => {
-    if (!skPlane || !sketcher.current) return;
-    sketcher.current.setPlane(planeMatrix(skPlane.plane, skPlane.offset));
-    viewer.setView(PLANE_VIEW[skPlane.plane]);
+    const fr = skFrameRef.current;
+    if (!fr) return;
+    sketcher.current?.setPlane(frameMatrix(fr));
+    viewer.animateTo(frameViewDir(fr), true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [skPlaneKey]);
+  }, [skFrameKey]);
+
+  useEffect(() => {
+    if (pickingPlane) onHint('Select a plane or a flat face to sketch on.');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pickingPlane]);
 
   // ---------- model-mode picking ----------
   const draftType = editing?.draft.type ?? null;
   useEffect(() => {
-    if (draftType === 'sketch') return;
+    if (draftType === 'sketch' && !pickingPlane) return;
     let hoverEdge: THREE.LineSegments | null = null;
     const edgeObjects = () => {
       const out: THREE.Object3D[] = [];
@@ -369,10 +437,30 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
       const n = viewer.hitPlane(e);
       return n ? { plane: PLANE_OF_NAME[n] } : null;
     };
+    /** Plane, Plane feature or flat face under the pointer (sketch targets). */
+    const pickSketchTarget = (e: PointerEvent): PlaneSel | null => {
+      const p = pickAnyPlane(e);
+      if (p) return p;
+      const ref = pickFace(e);
+      if (!ref) return null;
+      const part = objects.find((o) => o.id === ref.b)?.part;
+      return isPlanarFace(part, ref.f) ? { face: ref } : null;
+    };
+    let lastHover = '';
+    const setHoverTarget = (t: PlaneSel | null) => {
+      const k = selKey(t);
+      if (k === lastHover) return;
+      lastHover = k;
+      setHoverPick(t);
+    };
 
     viewer.interaction = {
       hover(e) {
-        if (draftType === 'fillet' || draftType === 'chamfer') {
+        if (draftType === 'sketch') {
+          const t = pickSketchTarget(e);
+          setHoverTarget(t);
+          viewer.setCursor(t ? 'pointer' : '');
+        } else if (draftType === 'fillet' || draftType === 'chamfer') {
           const l = pickEdge(e);
           paintHover(l);
           viewer.setCursor(l ? 'pointer' : '');
@@ -382,6 +470,22 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
       },
       click(e) {
         const ed = editingRef.current;
+        if (draftType === 'sketch') {
+          const t = pickSketchTarget(e);
+          if (!t) return true;
+          setHoverTarget(null);
+          setEditing((cur) => {
+            if (!cur || cur.draft.type !== 'sketch') return cur;
+            const d = cur.draft;
+            const draft: SketchFeature = t.face
+              ? { ...d, face: t.face, planeRef: undefined }
+              : t.planeRef
+                ? { ...d, planeRef: t.planeRef, face: undefined }
+                : { ...d, plane: t.plane!, planeRef: undefined, face: undefined };
+            return { ...cur, draft, pickPlane: false };
+          });
+          return true;
+        }
         if (draftType === 'fillet' || draftType === 'chamfer') {
           const l = pickEdge(e);
           if (!l) return true;
@@ -415,17 +519,15 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
           return true;
         }
         if (!draftType) {
-          if (viewer.hitBody(e)) {
-            setSelPlane(null);
-            return false; // default part selection
-          }
-          setSelPlane(pickAnyPlane(e));
+          // a flat face click also preselects it as a sketch target (and selects its part as before)
+          setSelPlane(pickSketchTarget(e));
+          return false;
         }
         return false;
       },
       dblclick(e) {
         if (editingRef.current) return;
-        const p = pickAnyPlane(e);
+        const p = pickSketchTarget(e);
         if (p) {
           setSelPlane(p);
           setTimeout(() => startRef.current('sketch'));
@@ -433,6 +535,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
       },
       leave() {
         paintHover(null);
+        setHoverTarget(null);
       },
     };
     return () => {
@@ -440,7 +543,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
       viewer.setCursor('');
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewer, draftType, objects, ps.features]);
+  }, [viewer, draftType, pickingPlane, objects, ps.features]);
 
   const startRef = useRef(start);
   startRef.current = start;
@@ -479,6 +582,15 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
       if (t.closest('input, select, textarea, .fd-cancel')) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const ed = editingRef.current;
+      if (ed?.pickPlane) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          const empty = ed.draft.type === 'sketch' && !ed.draft.ents.length;
+          if (ed.isNew && empty) cancel();
+          else setEditing((cur) => (cur ? { ...cur, pickPlane: false } : cur));
+        }
+        return;
+      }
       if (ed) {
         if (e.key === 'Enter') { e.preventDefault(); accept(); }
         else if (e.key === 'Escape' && ed.draft.type !== 'sketch') { e.preventDefault(); cancel(); }
@@ -548,8 +660,8 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
     [
       { id: 'coincident', label: 'Coincident', icon: 'coincident', shortcut: 'I', soon: true },
       { id: 'equal', label: 'Equal', icon: 'equal', shortcut: 'E', soon: true },
-      { id: 'horizontal', label: 'Horizontal', icon: 'horizontal', shortcut: 'H', soon: true },
-      { id: 'vertical', label: 'Vertical', icon: 'vertical', shortcut: 'V', soon: true },
+      { id: 'horizontal', label: 'Horizontal', icon: 'horizontal', shortcut: 'H', onClick: () => sk?.constrain('h') },
+      { id: 'vertical', label: 'Vertical', icon: 'vertical', shortcut: 'V', onClick: () => sk?.constrain('v') },
       { id: 'midpoint', label: 'Midpoint', icon: 'midpoint', shortcut: 'Shift+M', soon: true },
       { id: 'tangent', label: 'Tangent', icon: 'tangent', shortcut: 'T', soon: true },
     ],
@@ -561,7 +673,6 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
   const sketchesBefore = editing
     ? build.features.slice(0, editing.index).filter((f): f is SketchFeature => f.type === 'sketch')
     : [];
-  const planeFeatures = editing ? build.features.slice(0, editing.index).filter((f) => f.type === 'plane') : [];
   const partName = (id: string) => objects.find((o) => o.id === id)?.part.name ?? 'Missing part';
 
   let dialog: React.ReactNode = null;
@@ -571,28 +682,22 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
     let canOk = true;
     switch (draft.type) {
       case 'sketch': {
-        const value = draft.planeRef ? 'ref:' + draft.planeRef : draft.plane;
+        const pick = !!editing.pickPlane;
+        canOk = !pick;
+        const label = sketchPlaneLabel(draft, build.features, partName);
         body = (
           <>
-            <label className="fd-field">
+            <button className={'fd-pick' + (pick ? ' on' : '')} onClick={() => setEditing((cur) => (cur ? { ...cur, pickPlane: !cur.pickPlane } : cur))}>
               <span>Sketch plane</span>
-              <select
-                value={value}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  if (v.startsWith('ref:')) upd({ planeRef: v.slice(4) });
-                  else upd({ plane: v as PlaneId, planeRef: undefined });
-                }}
-              >
-                {(['XY', 'XZ', 'YZ'] as PlaneId[]).map((p) => <option key={p} value={p}>{PLANE_LABEL[p]}</option>)}
-                {planeFeatures.map((p) => <option key={p.id} value={'ref:' + p.id}>{p.name}</option>)}
-              </select>
-            </label>
-            {!draft.planeRef && <NumberField label="Offset from plane" unit="mm" value={draft.offset} onChange={(v) => upd({ offset: v })} />}
-            <div className="fd-note">
-              {draft.ents.length} {draft.ents.length === 1 ? 'entity' : 'entities'}. Closed loops become regions; construction lines (Q) are ignored.
-              Press Enter or Finish sketch when done.
-            </div>
+              <span className="v">{pick ? 'Select a plane or flat face in the view' : label}</span>
+            </button>
+            {!pick && !draft.planeRef && !draft.face && <NumberField label="Offset from plane" unit="mm" value={draft.offset} onChange={(v) => upd({ offset: v })} />}
+            {!pick && (
+              <div className="fd-note">
+                {draft.ents.length} {draft.ents.length === 1 ? 'entity' : 'entities'}, {(draft.cons ?? []).length} constraints. Closed loops become regions; construction lines (Q) are ignored.
+                Press Enter or Finish sketch when done.
+              </div>
+            )}
           </>
         );
         break;
@@ -753,10 +858,34 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
       )
     : null;
 
+  const viewportEl = viewer.renderer.domElement.parentElement;
+  const banner =
+    editing?.draft.type === 'sketch' && viewportEl
+      ? createPortal(
+          <div className={'sk-banner' + (pickingPlane ? ' picking' : '')}>
+            {pickingPlane ? (
+              <span>Select a plane or flat face to sketch on</span>
+            ) : (
+              <>
+                <span className="dot" />
+                <span>
+                  Sketching <b>{editing.draft.name}</b> on {sketchPlaneLabel(editing.draft, build.features, partName)}
+                </span>
+                <label className="sk-fade" title="Fade the parts behind the sketch">
+                  <input type="checkbox" checked={fade} onChange={(e) => { setFade(e.target.checked); e.target.blur(); }} /> Dim parts
+                </label>
+              </>
+            )}
+          </div>,
+          viewportEl,
+        )
+      : null;
+
   return (
     <>
       <Toolbar groups={isSketching ? sketchTools : modelTools} target={toolbarEl} compact={isSketching} />
       {panel}
+      {banner}
     </>
   );
 }

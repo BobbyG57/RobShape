@@ -109,26 +109,62 @@ function edgeMid(P) { // a point on the boundary: robust enough for nesting test
 const add3 = (a, b) => a.map((v, i) => v + b[i]);
 const mul3 = (a, s) => a.map((v) => v * s);
 
-/** Where a sketch lives: a default plane, optionally offset, or a Plane feature. */
-export function sketchPlane(sk, byId) {
+/**
+ * Where a sketch lives, as a frame {o, x, y, n} in world space (mm).
+ * Priority: a planar face of a part, then a Plane feature, then a default plane with an offset.
+ * On a face the frame origin is the world origin projected onto the face, and the sketch x axis
+ * stays horizontal (or world X on faces that face up or down), so sketches read upright.
+ */
+export function sketchPlane(sk, byId, bodies = []) {
+  if (sk.face) {
+    const body = bodies.find((b) => b.id === sk.face.b);
+    if (!body) throw new Error('Sketch face is missing (part changed)');
+    const face = body.shape.faces[sk.face.f];
+    if (!face) throw new Error('Sketch face is missing (part changed)');
+    if (face.geomType !== 'PLANE') throw new Error('Sketch face is not flat');
+    return faceFrame(face);
+  }
+  let plane = sk.plane, offset = Number(sk.offset) || 0;
   if (sk.planeRef) {
     const pf = byId[sk.planeRef];
     if (!pf || pf.type !== 'plane') throw new Error('Sketch plane is missing');
-    return { plane: pf.base, offset: Number(pf.offset) || 0 };
+    plane = pf.base;
+    offset = Number(pf.offset) || 0;
   }
-  return { plane: sk.plane, offset: Number(sk.offset) || 0 };
+  const pl = PLANES[plane];
+  if (!pl) throw new Error('Pick a sketch plane');
+  return { o: mul3(pl.n, offset), x: [...pl.x], y: [...pl.y], n: [...pl.n] };
 }
+
+export function faceFrame(face) {
+  const c = face.center, nv = face.normalAt(c);
+  const n = norm([nv.x, nv.y, nv.z]);
+  const x = Math.abs(n[2]) > 0.999 ? [1, 0, 0] : norm(cross([0, 0, 1], n));
+  const y = cross(n, x);
+  const o = mul3(n, dot([c.x, c.y, c.z], n));
+  const r = (v) => v.map((a) => +a.toFixed(9) + 0);
+  return { o: r(o), x: r(x), y: r(y), n: r(n) };
+}
+
+const toPlane = (fr) => new R.Plane(fr.o, fr.x, fr.n);
 
 // ---------- feature replay ----------
 export function rebuild(features, { upTo = features.length } = {}) {
   const bodies = []; // {id, name, shape}
   const status = {};
   const byId = Object.fromEntries(features.map((f) => [f.id, f]));
+  const frames = {}; // sketch id -> frame, resolved when the sketch replays
   for (let fi = 0; fi < Math.min(upTo, features.length); fi++) {
     const f = features[fi];
     if (f.suppressed) { status[f.id] = { ok: true, suppressed: true }; continue; }
     try {
-      if (f.type === 'sketch') { sketchPlane(f, byId); sketchProfiles(f); status[f.id] = { ok: true }; continue; }
+      if (f.type === 'sketch') {
+        const frame = sketchPlane(f, byId, bodies);
+        frames[f.id] = frame;
+        sketchProfiles(f);
+        status[f.id] = { ok: true, frame };
+        continue;
+      }
       if (f.type === 'plane') {
         if (!PLANES[f.base]) throw new Error('Pick a base plane');
         status[f.id] = { ok: true };
@@ -138,9 +174,9 @@ export function rebuild(features, { upTo = features.length } = {}) {
         const sk = byId[f.sketch];
         if (!sk || sk.type !== 'sketch') throw new Error('Pick a sketch');
         if (status[sk.id] && status[sk.id].suppressed) throw new Error('Sketch is suppressed');
-        const { plane, offset } = sketchPlane(sk, byId);
-        const pl = PLANES[plane];
-        const onPlane = () => sketchDrawing(sk).sketchOnPlane(plane, offset);
+        const pl = frames[sk.id];
+        if (!pl) throw new Error('Sketch did not build');
+        const onPlane = () => sketchDrawing(sk).sketchOnPlane(toPlane(pl));
         let tool;
         if (f.type === 'extrude') {
           const depth = Number(f.depth) || 0;
@@ -149,7 +185,7 @@ export function rebuild(features, { upTo = features.length } = {}) {
           tool = onPlane().extrude(s);
           if (f.symmetric) tool = tool.translate(mul3(pl.n, -depth / 2));
         } else {
-          let origin = mul3(pl.n, offset), dir;
+          let origin = [...pl.o], dir;
           const toW = (p) => add3(origin, add3(mul3(pl.x, p[0]), mul3(pl.y, p[1])));
           if (f.axis === 'x') dir = pl.x;
           else if (f.axis === 'y') dir = pl.y;

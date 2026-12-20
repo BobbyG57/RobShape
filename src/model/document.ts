@@ -24,6 +24,19 @@ export interface SketchEntity {
   construction?: boolean;
 }
 
+/** A sketch point: a line end (p0/p1) or a circle centre (c). The sketch origin is {e: 'origin', k: 'c'}. */
+export interface PtRef { e: string; k: 'p0' | 'p1' | 'c' }
+
+/**
+ * Sketch constraints. Most come from inference while drawing (Onshape-style soft snapping);
+ * the sketcher's solver keeps them true while points are dragged or dimensions change.
+ */
+export type SketchConstraint =
+  | { id: string; t: 'h' | 'v'; e: string }
+  | { id: string; t: 'coincident'; a: PtRef; b: PtRef }
+  | { id: string; t: 'midpoint'; a: PtRef; e: string }
+  | { id: string; t: 'onCurve'; a: PtRef; e: string };
+
 interface FeatureBase {
   id: string;
   name: string;
@@ -35,7 +48,11 @@ export interface SketchFeature extends FeatureBase {
   offset: number;
   /** id of a Plane feature this sketch sits on (overrides plane/offset) */
   planeRef?: string;
+  /** planar face of a part this sketch sits on (overrides planeRef and plane/offset) */
+  face?: FaceRef;
   ents: SketchEntity[];
+  /** constraints between entities (absent on sketches made before constraints existed) */
+  cons?: SketchConstraint[];
   /** show the sketch after it has been consumed by a feature */
   show?: boolean;
 }

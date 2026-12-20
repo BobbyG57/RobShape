@@ -144,6 +144,18 @@ function residualFn(ents: SketchEntity[], cons: SketchConstraint[]) {
           out.push(lineDist(l, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]), (b[0] - a[0]) * ux + (b[1] - a[1]) * uy);
           break;
         }
+        case 'angle': {
+          const e = byId.get(c.e), f = byId.get(c.f);
+          if (e?.t !== 'line' || f?.t !== 'line') break;
+          const [p, q] = e.p!, [r, s] = f.p!;
+          const ax = (q[0] - p[0]) * c.se, ay = (q[1] - p[1]) * c.se, bx = (s[0] - r[0]) * c.sf, by = (s[1] - r[1]) * c.sf;
+          let d = Math.atan2(ax * by - ay * bx, ax * bx + ay * by) - (c.s * c.v * Math.PI) / 180;
+          while (d > Math.PI) d -= 2 * Math.PI;
+          while (d < -Math.PI) d += 2 * Math.PI;
+          // weight by line length so an angle error counts like the distance the line ends move
+          out.push(d * Math.max(1, (hyp(p, q) + hyp(r, s)) / 2));
+          break;
+        }
       }
     }
     for (const e of ents) {

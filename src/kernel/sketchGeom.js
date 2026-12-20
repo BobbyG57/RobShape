@@ -97,3 +97,45 @@ export function entityEnds(e) {
   if (e.t === 'spline' && e.pts.length >= 2) return [e.pts[0], e.pts[e.pts.length - 1]];
   return null;
 }
+
+function circumcenter(a, b, c) {
+  const d = 2 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
+  if (Math.abs(d) < 1e-9) return null;
+  const a2 = a[0] * a[0] + a[1] * a[1], b2 = b[0] * b[0] + b[1] * b[1], c2 = c[0] * c[0] + c[1] * c[1];
+  return [(a2 * (b[1] - c[1]) + b2 * (c[1] - a[1]) + c2 * (a[1] - b[1])) / d, (a2 * (c[0] - b[0]) + b2 * (a[0] - c[0]) + c2 * (b[0] - a[0])) / d];
+}
+
+/**
+ * Fit a model edge seen on the sketch plane (a polyline in sketch coordinates) as sketch geometry:
+ * a line, circle, arc (counter-clockwise) or spline. Used by Use / convert (U) when the edge is picked
+ * and by the kernel when it re-projects linked edges after the model changes. Null when the edge is seen end-on.
+ */
+export function fitEdge(pts) {
+  const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const clean = pts.filter((p, i) => i === 0 || d(p, pts[i - 1]) > 1e-6).map((p) => [p[0], p[1]]);
+  if (clean.length < 2) return null;
+  const a = clean[0], b = clean[clean.length - 1];
+  const span = Math.max(...clean.map((p) => d(p, a)));
+  if (span < 1e-6) return null;
+  const tol = Math.max(1e-4, span * 1e-3);
+  const L = d(a, b);
+  const off = (p) => Math.abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / L;
+  if (L > 1e-6 && clean.every((p) => off(p) < tol)) return { t: 'line', p: [a, b] };
+  const closed = L < tol;
+  const mid = clean[Math.floor(clean.length / 2)];
+  const q = clean[Math.floor(clean.length / 4)];
+  const c = closed ? circumcenter(a, q, mid) : circumcenter(a, mid, b);
+  if (c) {
+    const r = d(c, a);
+    if (clean.every((p) => Math.abs(d(p, c) - r) < tol)) {
+      if (closed) return { t: 'circle', c, r };
+      const arc = { t: 'arc', c, p: [a, b] };
+      if (!inSweep(arc, Math.atan2(mid[1] - c[1], mid[0] - c[0]))) arc.p = [b, a];
+      return arc;
+    }
+  }
+  const step = Math.max(1, Math.ceil(clean.length / 12));
+  const out = clean.filter((_, i) => i % step === 0);
+  if (d(out[out.length - 1], b) > 1e-9) out.push(b);
+  return { t: 'spline', pts: out };
+}

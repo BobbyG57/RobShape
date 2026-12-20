@@ -1,3 +1,5 @@
+import type { SketchEntity } from '../model/document';
+
 /** A mate connector candidate: a local frame in part coordinates (mm, Z up). */
 export interface Connector {
   id: string;
@@ -39,6 +41,10 @@ export interface FeatureStatus {
   frame?: Frame;
   suppressed?: boolean;
   error?: string;
+  /** built, but something needs attention (e.g. a converted edge lost its model edge) */
+  warning?: string;
+  /** sketches: current geometry of converted (U) entities, re-projected from the model; null = edge gone */
+  projected?: Record<string, Pick<SketchEntity, 't' | 'p' | 'c' | 'r' | 'pts'> | null>;
 }
 
 export interface RebuildResult {

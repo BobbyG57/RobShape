@@ -71,6 +71,11 @@ function Workspace({ initial }: { initial: RsDocument }) {
     return (fn: (t: PartStudio) => PartStudio) =>
       commit((d) => ({ ...d, tabs: d.tabs.map((t) => (t.id === id && t.kind === 'partStudio' ? fn(t) : t)) }));
   }, [commit, active.id]);
+  const syncStudio = useMemo(() => {
+    const id = active.id;
+    return (fn: (t: PartStudio) => PartStudio) =>
+      mutate((d) => ({ ...d, tabs: d.tabs.map((t) => (t.id === id && t.kind === 'partStudio' ? fn(t) : t)) }));
+  }, [mutate, active.id]);
 
   // ---- tabs ----
   const addTab = (kind: 'partStudio' | 'assembly') => {
@@ -191,7 +196,7 @@ function Workspace({ initial }: { initial: RsDocument }) {
         onMove={moveTab}
       />
       {viewer && active.kind === 'partStudio' && (
-        <PartStudioEditor key={active.id} ps={active} viewer={viewer} toolbarEl={toolbarEl} panelEl={panelEl} commit={commitStudio} onHint={setHint} />
+        <PartStudioEditor key={active.id} ps={active} viewer={viewer} toolbarEl={toolbarEl} panelEl={panelEl} commit={commitStudio} sync={syncStudio} onHint={setHint} />
       )}
       {viewer && active.kind === 'assembly' && (
         <AssemblyEditor

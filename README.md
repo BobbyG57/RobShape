@@ -29,6 +29,11 @@ A stripped-down, Onshape-style CAD tool in the browser, with a blue palette. A d
   you type and read (feature fields, sketch dimensions, live readouts). Any field takes any unit and simple maths:
   `3' 6"`, `3'-6 1/2"`, `1 ft 2 in`, `1/2"`, `25 mm`, `2*1.5in`; a bare number is in the document unit. Feet show as
   feet-inches. New documents start in the unit you last picked (`src/model/units.ts`).
+- **Right-click menus** (Onshape style; a right click without dragging, since right drag rotates): faces (New sketch, View
+  normal to, Move face, Shell, Draft, Helix), edges (Fillet / Chamfer with the edge already picked), parts (Hide, Hide other,
+  Isolate, Zoom to selection, Export STEP), planes, empty space, sketch entities (the constraints that fit the selection,
+  construction, offset, delete), feature list (Edit, Rename, Suppress, Roll to here), assembly instances, mates, connectors,
+  groups, and tabs (Rename, Duplicate, Move, Delete). Menus live in `src/ui/ContextMenu.tsx`; each editor builds its item list.
 - Undo / redo (Ctrl+Z / Ctrl+Y), autosave in the browser (IndexedDB), download / open the document as JSON.
 - **Import**: STEP files keep their part names, colours and assembly tree, and repeated parts are read once. In a
   Part Studio, **Import STEP** adds an Import feature whose parts you can sketch on and build from; in an Assembly it

@@ -22,6 +22,7 @@ import type { Viewer } from '../viewer/Viewer';
 import { buildPartObject, faceGeometry, faceOfTriangle } from '../viewer/meshObject';
 import { DialogFrame, LengthField, NumberField, Segmented, Toolbar, type ToolDef } from '../ui/Toolbar';
 import { Filter, Section } from '../ui/ListParts';
+import { ContextMenu, useContextMenu, type MenuItem } from '../ui/ContextMenu';
 import { connFrame, dofFrame, dofLabel, explicitConnector, MATE_DOF, solve, type ConnLookup, type Solved } from './solver';
 
 export const MATE_LABEL: Record<MateType, string> = { fastened: 'Fastened', revolute: 'Revolute', slider: 'Slider', planar: 'Planar' };
@@ -78,6 +79,8 @@ interface Props {
   checkpoint: () => void;
   onHint: (text: string) => void;
   onToast: (text: string) => void;
+  /** Make another tab active (Switch to the part's Part Studio). */
+  onOpenTab?: (tabId: string) => void;
 }
 
 export function AssemblyEditor(p: Props) {
@@ -91,7 +94,7 @@ export function AssemblyEditor(p: Props) {
   const [importing, setImporting] = useState<string | null>(null);
   const [hoverConn, setHoverConn] = useState<HoverConn | null>(null);
   const [listHover, setListHover] = useState<string[]>([]);
-  const [menu, setMenu] = useState<{ x: number; y: number; ids: string[] } | null>(null);
+  const ctx = useContextMenu();
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const mcDraftRef = useRef(mcDraft);
@@ -426,49 +429,6 @@ export function AssemblyEditor(p: Props) {
       viewer.setCursor('');
     };
   }, [viewer]);
-
-  // right click (without dragging the view) opens the context menu, like Onshape
-  const menuRef = useRef<(e: PointerEvent) => void>(() => {});
-  menuRef.current = (e: PointerEvent) => {
-    if (busy || placingRef.current) return;
-    const hit = viewer.hitBody(e);
-    let ids = selected;
-    if (hit && !selected.includes(hit.bodyId)) {
-      ids = [hit.bodyId];
-      setSelected(ids);
-    }
-    if (!hit && !asm.instances.some((i) => i.hidden)) return;
-    setMenu({ x: e.clientX, y: e.clientY, ids: hit ? ids : [] });
-  };
-  useEffect(() => {
-    const el = viewer.renderer.domElement;
-    let at: { x: number; y: number } | null = null;
-    const down = (e: PointerEvent) => {
-      if (e.button === 2) at = { x: e.clientX, y: e.clientY };
-    };
-    const up = (e: PointerEvent) => {
-      if (e.button === 2 && at && Math.hypot(e.clientX - at.x, e.clientY - at.y) < 4) menuRef.current(e);
-      at = null;
-    };
-    el.addEventListener('pointerdown', down);
-    el.addEventListener('pointerup', up);
-    return () => {
-      el.removeEventListener('pointerdown', down);
-      el.removeEventListener('pointerup', up);
-    };
-  }, [viewer]);
-  useEffect(() => {
-    if (!menu) return;
-    const close = (e: Event) => {
-      if (!(e.target as HTMLElement).closest?.('.ctx-menu')) setMenu(null);
-    };
-    window.addEventListener('pointerdown', close, true);
-    window.addEventListener('wheel', close, true);
-    return () => {
-      window.removeEventListener('pointerdown', close, true);
-      window.removeEventListener('wheel', close, true);
-    };
-  }, [menu]);
 
   /**
    * Drag a part: moves the first non-fastened mate between it and its fixed parent (revolute: angle,
@@ -808,7 +768,6 @@ export function AssemblyEditor(p: Props) {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
       if (t.closest('input, select, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key === 'Escape' && menu) { setMenu(null); return; }
       if (placingRef.current) {
         if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); finishPlacing(); }
         return;
@@ -1003,35 +962,147 @@ export function AssemblyEditor(p: Props) {
   }
 
   const groupOf = (id: string) => asm.groups.find((g) => g.members.includes(id));
-  const menuEl = menu
-    ? createPortal(
-        <div className="ctx-menu" style={{ left: Math.min(menu.x, window.innerWidth - 200), top: Math.min(menu.y, window.innerHeight - 280) }} role="menu">
-          {menu.ids.length > 0 && (
-            <>
-              <button role="menuitem" onClick={() => { setMenu(null); toggleFix(menu.ids); }}>
-                {icons.pin} {menu.ids.some((id) => !byId.get(id)?.fixed) ? 'Fix' : 'Unfix'}
-              </button>
-              {menu.ids.length === 1 && (
-                <button role="menuitem" onClick={() => { setMenu(null); newMateConnector(menu.ids[0]); }}>{icons.mateConnector} Add mate connector</button>
-              )}
-              {menu.ids.length > 1 && <button role="menuitem" onClick={() => { setMenu(null); makeGroup(menu.ids); }}>{icons.group} Group</button>}
-              {menu.ids.some((id) => groupOf(id)) && <button role="menuitem" onClick={() => { setMenu(null); ungroup(menu.ids); }}>{icons.group} Ungroup</button>}
-              <div className="ctx-sep" />
-              <button role="menuitem" onClick={() => { setMenu(null); setHidden(menu.ids, true); }}>{icons.eyeOff} Hide</button>
-              <button role="menuitem" onClick={() => { setMenu(null); isolate(menu.ids); }}>{icons.eye} Isolate</button>
-            </>
-          )}
-          {asm.instances.some((i) => i.hidden) && <button role="menuitem" onClick={() => { setMenu(null); setHidden('all', false); }}>{icons.eye} Show all</button>}
-          {menu.ids.length > 0 && (
-            <>
-              <div className="ctx-sep" />
-              <button role="menuitem" className="danger" onClick={() => { setMenu(null); deleteInstances(menu.ids); }}>{icons.trash} Delete</button>
-            </>
-          )}
-        </div>,
-        document.body,
-      )
-    : null;
+  // ---------- right-click menus (Onshape style) ----------
+  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const renameInput = (value: string, save: (name: string) => void) => (
+    <input
+      className="fl-rename"
+      autoFocus
+      defaultValue={value}
+      onFocus={(e) => e.currentTarget.select()}
+      onClick={(e) => e.stopPropagation()}
+      onBlur={(e) => {
+        const name = e.currentTarget.value.trim();
+        setRenaming(null);
+        if (name && name !== value) save(name);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.currentTarget.blur();
+        if (e.key === 'Escape') setRenaming(null);
+      }}
+    />
+  );
+  const viewItems = (): MenuItem[] => [
+    { label: 'Zoom to fit', icon: icons.fit, hint: 'F', onSelect: () => viewer.fit() },
+    { label: 'Isometric', icon: icons.home, hint: '7', onSelect: () => viewer.setView('iso') },
+  ];
+  /** Instance commands, for the view and the Instances list. */
+  const instanceItems = (ids: string[], extra: MenuItem[] = []): MenuItem[] => {
+    const one = ids.length === 1 ? byId.get(ids[0]) : undefined;
+    const src = one?.source.kind === 'studio' ? p.doc.tabs.find((t) => t.id === (one.source as { tab: string }).tab) : undefined;
+    const allHidden = ids.every((id) => byId.get(id)?.hidden);
+    const others = asm.instances.filter((i) => !ids.includes(i.id));
+    return [
+      ...extra,
+      { label: ids.some((id) => !byId.get(id)?.fixed) ? 'Fix' : 'Unfix', icon: icons.pin, onSelect: () => toggleFix(ids) },
+      ids.length > 1 && { label: 'Group', icon: icons.group, onSelect: () => makeGroup(ids) },
+      ids.some((id) => groupOf(id)) && { label: 'Ungroup', icon: icons.group, onSelect: () => ungroup(ids) },
+      one && { label: 'Add mate connector', icon: icons.mateConnector, onSelect: () => newMateConnector(one.id) },
+      'sep',
+      allHidden
+        ? { label: 'Show', icon: icons.eye, onSelect: () => setHidden(ids, false) }
+        : { label: 'Hide', icon: icons.eyeOff, onSelect: () => setHidden(ids, true) },
+      others.length > 0 && { label: 'Hide other instances', icon: icons.hideOther, onSelect: () => setHidden(others.map((i) => i.id), true) },
+      others.length > 0 && { label: 'Isolate', icon: icons.isolate, onSelect: () => isolate(ids) },
+      asm.instances.some((i) => i.hidden) && { label: 'Show all', icon: icons.eye, onSelect: () => setHidden('all', false) },
+      'sep',
+      { label: 'Zoom to selection', icon: icons.zoomSel, onSelect: () => viewer.fitTo(ids) },
+      one && { label: 'Rename', icon: icons.rename, onSelect: () => setRenaming(one.id) },
+      src && p.onOpenTab && { label: `Switch to ${src.name}`, icon: icons.partStudioTab, onSelect: () => p.onOpenTab!(src.id) },
+      'sep',
+      { label: ids.length > 1 ? `Delete ${ids.length} instances` : 'Delete', icon: icons.trash, hint: 'Del', danger: true, onSelect: () => deleteInstances(ids) },
+    ];
+  };
+  const selectFor = (id: string) => {
+    const ids = selected.includes(id) ? selected : [id];
+    if (!selected.includes(id)) setSelected(ids);
+    return ids;
+  };
+  const instanceMenu = (e: MouseEvent, id: string) => {
+    if (busy || placingRef.current) return;
+    const ids = selectFor(id);
+    ctx.open(e, instanceItems(ids), ids.length > 1 ? plural(ids.length, 'instance') : byId.get(id)?.name);
+  };
+  const viewportMenu = (e: PointerEvent) => {
+    if (placingRef.current) return;
+    if (draftRef.current || mcDraftRef.current) {
+      const isMate = !!draftRef.current;
+      return ctx.open(e, [
+        { label: 'OK', icon: icons.check, hint: 'Enter', onSelect: isMate ? acceptMate : acceptMateConnector },
+        { label: 'Cancel', icon: icons.cancel, hint: 'Esc', onSelect: isMate ? cancelMate : cancelMateConnector },
+        'sep',
+        ...viewItems(),
+      ]);
+    }
+    const hit = viewer.hitBody(e);
+    if (!hit) {
+      return ctx.open(e, [
+        asm.instances.some((i) => i.hidden) && { label: 'Show all', icon: icons.eye, onSelect: () => setHidden('all', false) },
+        'sep',
+        { label: 'Insert parts', icon: icons.insert, hint: 'I', onSelect: () => setInserting(true) },
+        { label: 'Import STEP…', icon: icons.importStep, disabled: !!importing, onSelect: () => fileInput.current?.click() },
+        'sep',
+        ...viewItems(),
+        selected.length > 0 && 'sep',
+        selected.length > 0 && { label: 'Clear selection', icon: icons.select, onSelect: () => setSelected([]) },
+      ]);
+    }
+    const ids = selectFor(hit.bodyId);
+    const n = hit.normal;
+    ctx.open(
+      e,
+      instanceItems(ids, [n && { label: 'View normal to face', icon: icons.viewNormal, onSelect: () => viewer.viewNormalTo(n) }, n && 'sep']),
+      ids.length > 1 ? plural(ids.length, 'instance') : byId.get(hit.bodyId)?.name,
+    );
+  };
+  const viewportMenuRef = useRef(viewportMenu);
+  viewportMenuRef.current = viewportMenu;
+  useEffect(() => {
+    viewer.onContextMenu = (e) => viewportMenuRef.current(e);
+    return () => {
+      viewer.onContextMenu = null;
+    };
+  }, [viewer]);
+  const mateMenu = (e: MouseEvent, id: string) => {
+    const m = asm.mates.find((x) => x.id === id);
+    if (!m || busy) return;
+    const both = [m.a.inst, m.b.inst].filter((x) => byId.has(x));
+    ctx.open(e, [
+      { label: 'Edit', icon: icons.edit, onSelect: () => editMate(id) },
+      { label: 'Rename', icon: icons.rename, onSelect: () => setRenaming(id) },
+      { label: m.suppressed ? 'Unsuppress' : 'Suppress', icon: icons.suppress, onSelect: () => commitAsm((a) => ({ ...a, mates: a.mates.map((x) => (x.id === id ? { ...x, suppressed: !x.suppressed } : x)) })) },
+      'sep',
+      both.length > 0 && { label: 'Select mated parts', icon: icons.select, onSelect: () => setSelected(both) },
+      both.length > 0 && { label: 'Zoom to mated parts', icon: icons.zoomSel, onSelect: () => viewer.fitTo(both) },
+      'sep',
+      { label: 'Delete', icon: icons.trash, danger: true, onSelect: () => commitAsm((a) => ({ ...a, mates: a.mates.filter((x) => x.id !== id) })) },
+    ], `${MATE_LABEL[m.type]} mate: ${m.name}`);
+  };
+  const connectorMenu = (e: MouseEvent, id: string) => {
+    const c = asmConnectors.find((x) => x.id === id);
+    if (!c || busy) return;
+    ctx.open(e, [
+      { label: 'Edit', icon: icons.edit, onSelect: () => editMateConnector(id) },
+      { label: 'Rename', icon: icons.rename, onSelect: () => setRenaming(id) },
+      'sep',
+      byId.has(c.inst) && { label: 'Zoom to its part', icon: icons.zoomSel, onSelect: () => viewer.fitTo([c.inst]) },
+      'sep',
+      { label: 'Delete', icon: icons.trash, danger: true, onSelect: () => deleteMateConnector(id) },
+    ], c.name);
+  };
+  const groupMenu = (e: MouseEvent, id: string) => {
+    const g = asm.groups.find((x) => x.id === id);
+    if (!g || busy) return;
+    ctx.open(e, [
+      { label: 'Select members', icon: icons.select, onSelect: () => setSelected(g.members) },
+      { label: 'Zoom to group', icon: icons.zoomSel, onSelect: () => viewer.fitTo(g.members) },
+      { label: 'Rename', icon: icons.rename, onSelect: () => setRenaming(id) },
+      { label: 'Hide', icon: icons.eyeOff, onSelect: () => setHidden(g.members, true) },
+      { label: 'Isolate', icon: icons.isolate, onSelect: () => isolate(g.members) },
+      'sep',
+      { label: 'Ungroup', icon: icons.trash, danger: true, onSelect: () => commitAsm((a) => ({ ...a, groups: a.groups.filter((x) => x.id !== id) })) },
+    ], g.name);
+  };
 
   const connectorsShown = asmConnectors.filter((c) => match(c.name));
   const panel = p.panelEl
@@ -1051,9 +1122,7 @@ export function AssemblyEditor(p: Props) {
                     onPointerEnter={() => setListHover([inst.id])}
                     onContextMenu={(e) => {
                       e.preventDefault();
-                      const ids = selected.includes(inst.id) ? selected : [inst.id];
-                      if (!selected.includes(inst.id)) setSelected(ids);
-                      if (!busy) setMenu({ x: e.clientX, y: e.clientY, ids });
+                      instanceMenu(e.nativeEvent, inst.id);
                     }}
                     title={meshOf(inst) ? 'Double-click to rename, right-click for more' : 'Its part is missing or still building'}
                   >
@@ -1094,11 +1163,12 @@ export function AssemblyEditor(p: Props) {
                   const lim = DOF_LIMITS[m.type];
                   return (
                     <div key={m.id} className={'fl-row mate' + (draft?.m.id === m.id ? ' selected' : '') + (m.suppressed ? ' suppressed' : '') + (bad ? ' error' : '')}
-                      onDoubleClick={() => editMate(m.id)}
+                      onDoubleClick={() => renaming !== m.id && editMate(m.id)}
+                      onContextMenu={(e) => { e.preventDefault(); mateMenu(e.nativeEvent, m.id); }}
                       onPointerEnter={() => setListHover([m.a.inst, m.b.inst])}
                       title={st === 'conflict' ? 'Over-constrained: this mate closes a loop that does not fit' : st === 'invalid' ? 'A referenced part or connector is missing' : `${instName(m.a.inst)} ↔ ${instName(m.b.inst)}`}>
                       <span className="fl-icon">{icons[m.type]}</span>
-                      <span className="fl-name">{m.name}</span>
+                      {renaming === m.id ? renameInput(m.name, (name) => commitAsm((a) => ({ ...a, mates: a.mates.map((x) => (x.id === m.id ? { ...x, name } : x)) }))) : <span className="fl-name">{m.name}</span>}
                       {bad && <span className="fl-err">!</span>}
                       {lim && !m.suppressed && (
                         <input
@@ -1129,11 +1199,12 @@ export function AssemblyEditor(p: Props) {
                 <Section title="Mate connectors" count={asmConnectors.length}>
                   {connectorsShown.map((c) => (
                     <div key={c.id} className={'fl-row' + (mcDraft?.mc.id === c.id ? ' selected' : '') + (c.suppressed ? ' suppressed' : '') + (conn(c.inst, 'mc:' + c.id) || c.suppressed ? '' : ' error')}
-                      onDoubleClick={() => editMateConnector(c.id)}
+                      onDoubleClick={() => renaming !== c.id && editMateConnector(c.id)}
+                      onContextMenu={(e) => { e.preventDefault(); connectorMenu(e.nativeEvent, c.id); }}
                       onPointerEnter={() => setListHover([c.inst])}
                       title={`On ${instName(c.inst)}`}>
                       <span className="fl-icon">{icons.mateConnector}</span>
-                      <span className="fl-name">{c.name}</span>
+                      {renaming === c.id ? renameInput(c.name, (name) => commitAsm((a) => ({ ...a, connectors: (a.connectors ?? []).map((x) => (x.id === c.id ? { ...x, name } : x)) }))) : <span className="fl-name">{c.name}</span>}
                       <span className="fl-sub">{instName(c.inst)}</span>
                       <span className="fl-actions">
                         <button title="Edit" onClick={() => editMateConnector(c.id)}>{icons.edit}</button>
@@ -1146,9 +1217,10 @@ export function AssemblyEditor(p: Props) {
               {asm.groups.length > 0 && (
                 <Section title="Groups" count={asm.groups.length}>
                   {asm.groups.map((g) => (
-                    <div key={g.id} className={'fl-row' + (g.suppressed ? ' suppressed' : '')} title={g.members.map(instName).join(', ')} onPointerEnter={() => setListHover(g.members)}>
+                    <div key={g.id} className={'fl-row' + (g.suppressed ? ' suppressed' : '')} title={g.members.map(instName).join(', ')} onPointerEnter={() => setListHover(g.members)}
+                      onContextMenu={(e) => { e.preventDefault(); groupMenu(e.nativeEvent, g.id); }}>
                       <span className="fl-icon">{icons.group}</span>
-                      <span className="fl-name">{g.name}</span>
+                      {renaming === g.id ? renameInput(g.name, (name) => commitAsm((a) => ({ ...a, groups: a.groups.map((x) => (x.id === g.id ? { ...x, name } : x)) }))) : <span className="fl-name">{g.name}</span>}
                       <span className="fl-sub">{g.members.length} parts</span>
                       <span className="fl-actions">
                         <button title="Select members" onClick={() => setSelected(g.members)}>{icons.select}</button>
@@ -1181,7 +1253,7 @@ export function AssemblyEditor(p: Props) {
     <>
       <Toolbar groups={tools} target={p.toolbarEl} />
       {panel}
-      {menuEl}
+      <ContextMenu menu={ctx.menu} onClose={ctx.close} />
     </>
   );
 }

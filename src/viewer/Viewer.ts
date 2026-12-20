@@ -109,6 +109,8 @@ export class Viewer {
   /** Called when the user clicks a body (id) or empty space (null). additive = shift/ctrl held. */
   onPick: (id: string | null, additive: boolean) => void = () => {};
   onHover: (id: string | null) => void = () => {};
+  /** Right click without dragging the view (Onshape opens its context menu there). */
+  onContextMenu: ((e: PointerEvent) => void) | null = null;
 
   constructor(container: HTMLElement, cubeContainer: HTMLElement) {
     this.container = container;
@@ -341,8 +343,29 @@ export class Viewer {
     this.animateTo(dir, true);
   }
 
-  /** Smoothly rotate to look along `dir` (target -> camera). Optionally re-center and zoom to fit. */
-  animateTo(dir: THREE.Vector3, fitToContent: boolean) {
+  /** Zoom to fit the given bodies, keeping the current direction (Onshape "Zoom to selection"). */
+  fitTo(ids: string[]) {
+    const box = new THREE.Box3();
+    this.bodiesRoot.updateMatrixWorld(true);
+    for (const b of this.bodies) if (ids.includes(b.id)) box.expandByObject(b.object);
+    if (box.isEmpty()) return this.fit();
+    const dir = this.camera.position.clone().sub(this.controls.target).normalize();
+    this.animateTo(dir, box.getBoundingSphere(new THREE.Sphere()));
+  }
+
+  /** Look straight at a plane or face with this outward normal, keeping the zoom (Onshape "View normal to"). */
+  viewNormalTo(normal: THREE.Vector3) {
+    const n = normal.clone().normalize();
+    // straight up or down would put the Z-up camera on its pole: nudge it like the Top / Bottom views
+    if (Math.abs(n.z) > 0.9999) n.set(0, -1e-4, Math.sign(n.z)).normalize();
+    this.animateTo(n, false);
+  }
+
+  /**
+   * Smoothly rotate to look along `dir` (target -> camera). true re-centers and zooms to fit everything,
+   * a sphere fits that instead.
+   */
+  animateTo(dir: THREE.Vector3, fitToContent: boolean | THREE.Sphere) {
     const from = this.camera.position.clone().sub(this.controls.target).normalize();
     const to = dir.clone().normalize();
     const rot = new THREE.Quaternion().setFromUnitVectors(from, to);
@@ -353,11 +376,11 @@ export class Viewer {
     let t1 = t0.clone();
     let z1 = z0;
     if (fitToContent) {
-      const sphere = this.contentSphere();
+      const sphere = fitToContent === true ? this.contentSphere() : fitToContent;
       if (sphere) {
         t1 = sphere.center.clone();
         const halfW = FRUSTUM_HALF_HEIGHT * this.aspect();
-        z1 = Math.min(FRUSTUM_HALF_HEIGHT, halfW) / (sphere.radius * 1.25);
+        z1 = Math.min(this.controls.maxZoom, Math.min(FRUSTUM_HALF_HEIGHT, halfW) / (Math.max(sphere.radius, 0.05) * 1.25));
       }
     }
     const start = performance.now();
@@ -470,6 +493,10 @@ export class Viewer {
     if (this.dragOwned) {
       this.dragOwned = false;
       this.controls.enabled = true;
+    }
+    if (d && d.button === 2 && e.button === 2 && Math.hypot(e.clientX - d.x, e.clientY - d.y) <= 4) {
+      this.onContextMenu?.(e);
+      return;
     }
     if (!d || d.button !== 0 || e.button !== 0) return;
     if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 4) return;

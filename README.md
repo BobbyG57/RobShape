@@ -17,6 +17,27 @@ A stripped-down, Onshape-style CAD tool in the browser, with a blue palette. A d
   optional offset. **Mate connector** tool for named connectors with their own offset. Fix, Group, Hide / Isolate /
   Show all, a right-click menu on parts, and dragging parts along their free motion.
 - Undo / redo (Ctrl+Z / Ctrl+Y), autosave in the browser (IndexedDB), download / open the document as JSON.
+- **Import**: STEP files keep their part names, colours and assembly tree, and repeated parts are read once. In a
+  Part Studio, **Import STEP** adds an Import feature whose parts you can sketch on and build from; in an Assembly it
+  places every part where the file had it. **Document menu > Import from Onshape** brings a whole Onshape document
+  across (see below).
+
+## Importing from Onshape
+
+Onshape can only export geometry (STEP), and a STEP file has no mates. So RobShape uses a small exporter that runs in
+the Onshape tab as a bookmarklet (Document menu > Import from Onshape shows the link to drag to the bookmarks bar). On an
+open Onshape document it saves one file, `<document>.robshape-onshape.gz`, holding:
+
+- every Part Studio as STEP, with its part names and ids;
+- every Assembly's definition from Onshape's API: instances, placements, fixed / hidden, subassemblies, mates and Group mates;
+- a STEP of each part the assemblies take from other documents (libraries, standard content), versions or configurations.
+
+It runs on the signed-in browser session, which Onshape does not count against API call limits, and only reads
+(translations are not stored in the document). Importing that file adds a Part Studio tab per Part Studio (one Import
+feature) and an Assembly tab per Assembly: parts placed as in Onshape, subassemblies and Group mates as rigid groups,
+and Fastened, Revolute, Slider and Planar mates rebuilt on mate connectors at Onshape's own mate frames, with their
+current values. Other mate types, mates to the assembly origin (a Fastened one fixes the part) and mates Onshape had
+unsolved are listed after the import. Feature history does not come across.
 
 Part features in short:
 - **Sweep**: a profile sketch's regions follow a path, which is another sketch (lines, arcs and splines joined end to end)
@@ -47,6 +68,8 @@ npm run test:kernel   # kernel smoke test in Node (rebuild, shell, boolean, swee
 | `src/partstudio/` | `PartStudioEditor.tsx` (toolbars, feature dialogs, picking), `sketcher.ts` (sketch mode UI), `solver.ts` (constraint solver + DOF), `sketchOps.ts` (trim, fillet, offset, mirror, pattern, project), `FeatureList.tsx`. |
 | `src/assembly/` | `AssemblyEditor.tsx` (insert, import, mate dialog, drag, fix, group), `solver.ts` (mate graph solve, UI-free). |
 | `src/ui/` | Shared toolbar, dialog frame and list pieces. |
+| `src/onshape/` | `exporter.js` (the bookmarklet that runs in Onshape), `importBundle.ts` (export file or STEP -> tabs, mates), import dialogs. |
+| `src/kernel/stepStructure.js` | STEP product tree, names, colours and placements read from the file's text (no OpenCascade). |
 | `src/theme/tokens.css` | Palette and design tokens. |
 
 ### Where to extend

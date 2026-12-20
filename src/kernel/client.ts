@@ -1,5 +1,5 @@
 import type { Feature } from '../model/document';
-import type { KernelState, MeshPart, RebuildResult } from './types';
+import type { KernelState, RebuildResult, StepImport } from './types';
 
 type Pending = { resolve: (v: any) => void; reject: (e: Error) => void };
 
@@ -32,7 +32,7 @@ class KernelClient {
         this.pending.delete(m.reqId);
         if (m.type === 'superseded') p.resolve(null);
         else if (m.type === 'result') p.resolve({ status: m.status, bodies: m.bodies, curves: m.curves ?? [], error: m.error, ms: m.ms });
-        else if (m.type === 'stepResult') (m.error ? p.reject(new Error(m.error)) : p.resolve(m.parts));
+        else if (m.type === 'stepResult') (m.error ? p.reject(new Error(m.error)) : p.resolve(m.result));
       }
     };
     w.onerror = (e) => this.setState({ phase: 'failed', error: e.message || 'Kernel worker failed to start' });
@@ -75,8 +75,9 @@ class KernelClient {
     return p;
   }
 
-  importStep(bytes: ArrayBuffer, fileName: string): Promise<MeshPart[]> {
-    return this.send<MeshPart[]>({ type: 'importStep', bytes, fileName }, [bytes]);
+  /** Read a STEP file. With a file id, the worker keeps its solids for Part Studio Import features. */
+  importStep(bytes: ArrayBuffer, fileName: string, fileId?: string): Promise<StepImport> {
+    return this.send<StepImport>({ type: 'importStep', bytes, fileName, fileId });
   }
 }
 

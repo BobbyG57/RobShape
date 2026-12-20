@@ -2,7 +2,8 @@
 // and imports STEP files on request. One worker serves every tab.
 import opencascade from 'replicad-opencascadejs';
 import wasmUrl from 'replicad-opencascadejs/wasm?url';
-import { init, rebuild, meshBodies, meshCurves, importStep } from './kernel.js';
+import { init, rebuild, meshBodies, meshCurves, meshStep, readStep } from './kernel.js';
+import { idb } from '../model/idb.js';
 
 async function fetchWasm(url) {
   const res = await fetch(url);
@@ -36,6 +37,30 @@ const ready = (async () => {
 const transferables = (meshes) => meshes.flatMap((m) => [m.vertices.buffer, m.normals.buffer, m.triangles.buffer, ...m.edges.map((e) => e.buffer)]);
 const message = (err) => (err instanceof Error ? err.message : 'The geometry kernel failed');
 
+// Solids of imported STEP files, for Part Studio Import features: file id -> readStep() result.
+// Filled when a file is imported, or read back from IndexedDB after a reload.
+const stepFiles = new Map();
+function stepData(fileId) {
+  let p = stepFiles.get(fileId);
+  if (!p) {
+    p = idb('steps', 'readonly', (s) => s.get(fileId))
+      .then((bytes) => (bytes ? readStep(bytes) : null))
+      .catch(() => null);
+    stepFiles.set(fileId, p);
+    p.then((d) => { if (!d) stepFiles.delete(fileId); });
+  }
+  return p;
+}
+async function importsFor(features, upTo) {
+  const ids = new Set(features.slice(0, upTo).filter((f) => f.type === 'import' && !f.suppressed && f.file).map((f) => f.file));
+  const out = new Map();
+  for (const id of ids) {
+    const d = await stepData(id);
+    if (d) out.set(id, d);
+  }
+  return out;
+}
+
 // Only the newest rebuild per channel (one channel per Part Studio) is worth doing.
 const latest = new Map();
 onmessage = async (ev) => {
@@ -46,7 +71,9 @@ onmessage = async (ev) => {
     if (latest.get(msg.channel) !== msg.reqId) return postMessage({ type: 'superseded', reqId: msg.reqId });
     const t = Date.now();
     try {
-      const { bodies, status, curves } = rebuild(msg.features, { upTo: msg.upTo });
+      const imports = await importsFor(msg.features, msg.upTo);
+      if (latest.get(msg.channel) !== msg.reqId) return postMessage({ type: 'superseded', reqId: msg.reqId });
+      const { bodies, status, curves } = rebuild(msg.features, { upTo: msg.upTo, imports });
       const meshes = meshBodies(bodies);
       const lines = meshCurves(curves);
       for (const b of [...bodies, ...curves]) try { (b.shape || b.wire).delete(); } catch { /* freed */ }
@@ -58,8 +85,12 @@ onmessage = async (ev) => {
     await ready;
     const t = Date.now();
     try {
-      const parts = await importStep(msg.bytes, msg.fileName);
-      postMessage({ type: 'stepResult', reqId: msg.reqId, parts, ms: Date.now() - t }, transferables(parts));
+      const read = readStep(msg.bytes);
+      const result = meshStep(read, msg.fileName);
+      // keep the solids for Part Studio Import features
+      if (msg.fileId) stepFiles.set(msg.fileId, Promise.resolve(read));
+      else for (const s of read.solids.values()) try { s.shape.delete(); } catch { /* freed */ }
+      postMessage({ type: 'stepResult', reqId: msg.reqId, result, ms: Date.now() - t }, transferables(result.parts));
     } catch (err) {
       postMessage({ type: 'stepResult', reqId: msg.reqId, error: message(err) || 'Could not read this STEP file' });
     }

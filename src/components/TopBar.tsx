@@ -9,9 +9,11 @@ interface Props {
   onNew: () => void;
   onOpen: () => void;
   onDownload: () => void;
+  onImport: () => void;
+  onOnshape: () => void;
 }
 
-export function TopBar({ docName, onRename, kernel, onNew, onOpen, onDownload }: Props) {
+export function TopBar({ docName, onRename, kernel, onNew, onOpen, onDownload, onImport, onOnshape }: Props) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(docName);
   const [menu, setMenu] = useState(false);
@@ -53,6 +55,9 @@ export function TopBar({ docName, onRename, kernel, onNew, onOpen, onDownload }:
               <button onClick={() => { setMenu(false); onNew(); }}>{icons.newDoc} New document</button>
               <button onClick={() => { setMenu(false); onOpen(); }}>{icons.upload} Open document file…</button>
               <button onClick={() => { setMenu(false); onDownload(); }}>{icons.download} Download document file</button>
+              <hr />
+              <button onClick={() => { setMenu(false); onImport(); }}>{icons.importStep} Import STEP or Onshape export…</button>
+              <button onClick={() => { setMenu(false); onOnshape(); }}>{icons.onshape} Import from Onshape…</button>
             </div>
           )}
         </div>

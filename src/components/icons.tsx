@@ -71,6 +71,8 @@ export const icons = {
   tangent: <I><circle cx="8" cy="11" r="5" /><path d="M3 4.5 17 6" /></I>,
   // assembly
   importStep: <I><path d="M4 3h8l4 4v10H4z" /><path d="M12 3v4h4" /><path d="M10 9v6M7 12l3 3 3-3" /></I>,
+  import: <I><path d="M4 3h8l4 4v10H4z" /><path d="M12 3v4h4" /><path d="M10 9v6M7 12l3 3 3-3" /></I>,
+  onshape: <I><circle cx="10" cy="10" r="7" /><path d="M10 6.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 1 0 0-7" /></I>,
   fix: <I><path d="M8 3h4l-1 5 3 3H6l3-3z" fill={B} /><path d="M10 11v6" /></I>,
   trash: <I size={16}><path d="M4 6h12M8 6V4h4v2M6 6l1 11h6l1-11" /></I>,
   play: <I size={14}><path d="M6 4l10 6-10 6z" fill="currentColor" /></I>,

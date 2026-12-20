@@ -4,7 +4,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import * as R from 'replicad';
 import opencascade from 'replicad-opencascadejs';
-import { init, rebuild, meshBodies, meshCurves, importStep } from '../src/kernel/kernel.js';
+import { init, rebuild, meshBodies, meshCurves, importStep, readStep } from '../src/kernel/kernel.js';
+import { stepStructure } from '../src/kernel/stepStructure.js';
 
 const require = createRequire(import.meta.url);
 const wasm = readFileSync(require.resolve('replicad-opencascadejs/wasm'));
@@ -12,6 +13,8 @@ await init(opencascade, wasm);
 
 let failed = 0;
 const check = (ok, msg) => { console.log((ok ? 'ok   ' : 'FAIL ') + msg); if (!ok) failed++; };
+const vol = (sh) => R.measureVolume(sh);
+const near = (a, b, tol = 0.5) => Math.abs(a - b) < tol;
 
 const features = [
   { id: 'pl', type: 'plane', name: 'Plane 1', base: 'XY', offset: 10 },
@@ -116,13 +119,102 @@ check(b2.status.bo.ok && b2.bodies.length === 1, 'boolean union merges two parts
 const blob = R.exportSTEP(bodies.map((b) => ({ shape: b.shape, name: b.name })));
 const bytes = new Uint8Array(await blob.arrayBuffer());
 if (process.env.WRITE_STEP) writeFileSync(process.env.WRITE_STEP, bytes); // sample file for browser tests
-const parts = await importStep(bytes, 'roundtrip.step');
+const imported = importStep(bytes, 'roundtrip.step');
+const parts = imported.parts;
 check(parts.length === 2, `STEP import gives one part per solid (got ${parts.length})`);
 check(parts.every((p) => p.vertices.length > 0), 'imported parts are meshed');
+check(parts.map((p) => p.name).join() === bodies.map((b) => b.name).join(), 'imported parts keep their names: ' + parts.map((p) => p.name).join());
+check(imported.occurrences.length === 2 && !imported.assembly, 'flat file: one placed copy per part');
+
+// Onshape-style flat export: named solids with colours, metres; copies of one solid are read once
+{
+  const pin = R.makeCylinder(3, 30);
+  const blob2 = R.exportSTEP([
+    { shape: R.makeBaseBox(10, 20, 5), name: 'Plate', color: '#ff0000' },
+    { shape: pin.clone().translate([50, 0, 0]), name: 'Pin', color: '#0000ff' },
+  ]);
+  const r = importStep(new Uint8Array(await blob2.arrayBuffer()), 'colours.step');
+  check(r.parts.length === 2 && r.parts[0].name === 'Plate' && r.parts[1].name === 'Pin', 'names from the solids');
+  check(r.parts[0].color?.join() === '1,0,0' && r.parts[1].color?.join() === '0,0,1', 'colours from styled items: ' + JSON.stringify(r.parts.map((p) => p.color)));
+  // Import feature: the file's parts become bodies later features build on
+  const read = readStep(new Uint8Array(await blob2.arrayBuffer()));
+  const feats = [
+    { id: 'im', type: 'import', name: 'Import 1', file: 'F1', fileName: 'colours.step' },
+    { id: 'skc', type: 'sketch', name: 'Sketch 1', plane: 'XY', offset: 5, ents: [{ id: 'c', t: 'circle', c: [0, 0], r: 2 }] },
+    { id: 'exc', type: 'extrude', name: 'Cut', sketch: 'skc', depth: 5, flip: true, op: 'remove' },
+  ];
+  const rb = rebuild(feats, { imports: new Map([['F1', read]]) });
+  check(feats.every((f) => rb.status[f.id]?.ok), 'import feature + cut build: ' + JSON.stringify(rb.status));
+  check(rb.bodies.length === 2 && rb.bodies[0].id === 'im:' + r.parts[0].id && rb.bodies[0].name === 'Plate', 'import bodies named and keyed by solid: ' + rb.bodies.map((b) => b.id + '=' + b.name).join());
+  check(near(R.measureVolume(rb.bodies[0].shape), 10 * 20 * 5 - Math.PI * 4 * 5, 0.5), 'cut went through the imported plate');
+  check(near(rb.bodies[1].shape.boundingBox.center[0], 50, 1e-6), 'imported pin stays where the file put it');
+  check(meshBodies(rb.bodies)[0].color?.join() === '1,0,0', 'imported colour survives features');
+  const missing = rebuild(feats.slice(0, 1));
+  check(!missing.status.im.ok, 'import feature without its file reports an error');
+}
+
+// assembly structure: product tree, placements (with a unit and a rotation), repeated parts
+{
+  const txt = `ISO-10303-21;
+HEADER;
+ENDSEC;
+DATA;
+#1=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.METRE.) );
+#10=PRODUCT('Top','Top','',(#2));
+#11=PRODUCT_DEFINITION_FORMATION('','',#10);
+#12=PRODUCT_DEFINITION('design','',#11,#3);
+#13=PRODUCT_DEFINITION_SHAPE('','',#12);
+#14=SHAPE_REPRESENTATION('Top',(#40),#4);
+#15=SHAPE_DEFINITION_REPRESENTATION(#13,#14);
+#20=PRODUCT('Bolt M5','Bolt M5','',(#2));
+#21=PRODUCT_DEFINITION_FORMATION('','',#20);
+#22=PRODUCT_DEFINITION('design','',#21,#3);
+#23=PRODUCT_DEFINITION_SHAPE('','',#22);
+#24=SHAPE_REPRESENTATION('Bolt',(#40),#4);
+#25=SHAPE_DEFINITION_REPRESENTATION(#23,#24);
+#26=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#27),#4);
+#27=MANIFOLD_SOLID_BREP('',#99);
+#28=SHAPE_REPRESENTATION_RELATIONSHIP('','',#24,#26);
+#40=AXIS2_PLACEMENT_3D('',#41,#42,#43);
+#41=CARTESIAN_POINT('',(0.,0.,0.));
+#42=DIRECTION('',(0.,0.,1.));
+#43=DIRECTION('',(1.,0.,0.));
+#50=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','Bolt <1>','',#12,#22,$);
+#51=PRODUCT_DEFINITION_SHAPE('','',#50);
+#52=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#53,#51);
+#53=( REPRESENTATION_RELATIONSHIP('','',#24,#14) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#54) SHAPE_REPRESENTATION_RELATIONSHIP() );
+#54=ITEM_DEFINED_TRANSFORMATION('','',#40,#60);
+#60=AXIS2_PLACEMENT_3D('',#61,#62,#63);
+#61=CARTESIAN_POINT('',(0.01,0.02,0.));
+#62=DIRECTION('',(0.,0.,1.));
+#63=DIRECTION('',(0.,1.,0.));
+#70=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','Bolt <2>','',#12,#22,$);
+#71=PRODUCT_DEFINITION_SHAPE('','',#70);
+#72=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#73,#71);
+#73=( REPRESENTATION_RELATIONSHIP('','',#24,#14) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#74) SHAPE_REPRESENTATION_RELATIONSHIP() );
+#74=ITEM_DEFINED_TRANSFORMATION('','',#40,#80);
+#80=AXIS2_PLACEMENT_3D('',#81,#42,#43);
+#81=CARTESIAN_POINT('',(-0.03,0.,0.));
+#90=STYLED_ITEM('',(#91),#27);
+#91=PRESENTATION_STYLE_ASSIGNMENT((#92));
+#92=SURFACE_STYLE_USAGE(.BOTH.,#93);
+#93=SURFACE_SIDE_STYLE('',(#94));
+#94=SURFACE_STYLE_FILL_AREA(#95);
+#95=FILL_AREA_STYLE('',(#96));
+#96=FILL_AREA_STYLE_COLOUR('',#97);
+#97=COLOUR_RGB('',0.5,0.25,1.);
+ENDSEC;
+END-ISO-10303-21;`;
+  const st = stepStructure(txt);
+  check(st.assembly && st.unit === 1000 && st.rootName === 'Top', 'assembly tree, metres');
+  check(st.solids.length === 1 && st.solids[0].name === 'Bolt M5' && st.solids[0].color?.join() === '0.5,0.25,1', 'one solid, product name, colour: ' + JSON.stringify(st.solids));
+  const [a, b] = st.occurrences;
+  check(st.occurrences.length === 2 && a.path.join() === 'Bolt <1>' && b.path.join() === 'Bolt <2>', 'two placed copies with their names');
+  check(near(a.T[12], 10, 1e-9) && near(a.T[13], 20, 1e-9) && near(a.T[1], 1, 1e-9) && near(a.T[4], -1, 1e-9), 'placement in mm with the 90° turn: ' + a.T.join());
+  check(near(b.T[12], -30, 1e-9) && near(b.T[0], 1, 1e-9), 'second copy placed');
+}
 
 // ---------- sweep, helix, draft, split ----------
-const vol = (sh) => R.measureVolume(sh);
-const near = (a, b, tol = 0.5) => Math.abs(a - b) < tol;
 const boxFeats = [
   { id: 'bs', type: 'sketch', name: 'BS', plane: 'XY', offset: 0, ents: [{ id: 'r', t: 'rect', p: [[-20, -10], [20, 10]] }] },
   { id: 'bx', type: 'extrude', name: 'Box', sketch: 'bs', depth: 30, op: 'new' },

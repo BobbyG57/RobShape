@@ -21,6 +21,8 @@ import { loadDocument, saveDocument } from './model/store';
 import { useInsertableParts } from './model/useParts';
 import { PartStudioEditor } from './partstudio/PartStudioEditor';
 import { AssemblyEditor } from './assembly/AssemblyEditor';
+import { importOnshapeBundle, importStepAsTabs, readBundleFile, type BundleImport } from './onshape/importBundle';
+import { BusyDialog, OnshapeDialog, ProblemsDialog } from './onshape/ImportDialogs';
 
 export default function App() {
   const [loaded, setLoaded] = useState<RsDocument | null>(null);
@@ -43,6 +45,10 @@ function Workspace({ initial }: { initial: RsDocument }) {
   const [kstate, setKstate] = useState<KernelState>(kernel.state);
   const [pendingDelete, setPendingDelete] = useState<Tab | null>(null);
   const openInput = useRef<HTMLInputElement>(null);
+  const importInput = useRef<HTMLInputElement>(null);
+  const [onshapeHelp, setOnshapeHelp] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [problems, setProblems] = useState<{ title: string; list: string[] } | null>(null);
 
   useEffect(() => kernel.subscribe(setKstate), []);
 
@@ -133,6 +139,37 @@ function Workspace({ initial }: { initial: RsDocument }) {
       showToast(`Could not open ${file.name}: ${err instanceof Error ? err.message : err}`);
     }
   };
+  // ---- importing: STEP files and Onshape exports become new tabs ----
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const importFiles = async (files: File[]) => {
+    setOnshapeHelp(false);
+    for (const file of files) {
+      try {
+        let r: BundleImport;
+        if (/\.(step|stp)$/i.test(file.name)) {
+          setBusy(`Reading ${file.name}…`);
+          r = await importStepAsTabs(file, docRef.current);
+        } else if (/\.(gz|json)$/i.test(file.name)) {
+          setBusy(`Reading ${file.name}…`);
+          const bundle = await readBundleFile(file);
+          r = await importOnshapeBundle(bundle, docRef.current, setBusy);
+        } else {
+          showToast(`${file.name}: choose a STEP file or an Onshape export (.robshape-onshape.gz)`);
+          continue;
+        }
+        commit(r.apply);
+        if (r.firstTab) setActiveId(r.firstTab);
+        showToast(r.summary);
+        if (r.problems.length) setProblems({ title: r.summary, list: r.problems });
+      } catch (err) {
+        showToast(`Could not import ${file.name}: ${err instanceof Error ? err.message : err}`);
+      } finally {
+        setBusy(null);
+      }
+    }
+  };
+
   const newDocument = () => {
     const d = starterDocument();
     commit(() => d);
@@ -162,6 +199,8 @@ function Workspace({ initial }: { initial: RsDocument }) {
         onNew={newDocument}
         onOpen={() => openInput.current?.click()}
         onDownload={download}
+        onImport={() => importInput.current?.click()}
+        onOnshape={() => setOnshapeHelp(true)}
       />
       <div className="toolbar" role="toolbar" aria-label={active.kind === 'partStudio' ? 'Part Studio tools' : 'Assembly tools'}>
         <button className="tool-btn icon-only" title="Undo (Ctrl+Z)" disabled={!h.canUndo} onClick={undo}>{icons.undo}</button>
@@ -196,7 +235,7 @@ function Workspace({ initial }: { initial: RsDocument }) {
         onMove={moveTab}
       />
       {viewer && active.kind === 'partStudio' && (
-        <PartStudioEditor key={active.id} ps={active} viewer={viewer} toolbarEl={toolbarEl} panelEl={panelEl} commit={commitStudio} sync={syncStudio} onHint={setHint} />
+        <PartStudioEditor key={active.id} ps={active} viewer={viewer} toolbarEl={toolbarEl} panelEl={panelEl} commit={commitStudio} sync={syncStudio} onHint={setHint} onToast={showToast} />
       )}
       {viewer && active.kind === 'assembly' && (
         <AssemblyEditor
@@ -225,6 +264,21 @@ function Workspace({ initial }: { initial: RsDocument }) {
           e.target.value = '';
         }}
       />
+      <input
+        ref={importInput}
+        type="file"
+        accept=".step,.stp,.gz,.json"
+        multiple
+        hidden
+        onChange={(e) => {
+          const list = Array.from(e.target.files ?? []);
+          e.target.value = '';
+          if (list.length) importFiles(list);
+        }}
+      />
+      {onshapeHelp && <OnshapeDialog onClose={() => setOnshapeHelp(false)} onChoose={() => importInput.current?.click()} />}
+      {busy && <BusyDialog text={busy} />}
+      {problems && <ProblemsDialog title={problems.title} problems={problems.list} onClose={() => setProblems(null)} />}
       {pendingDelete && (
         <div className="modal-scrim" onMouseDown={() => setPendingDelete(null)}>
           <div className="modal" role="alertdialog" aria-label="Delete tab" onMouseDown={(e) => e.stopPropagation()}>

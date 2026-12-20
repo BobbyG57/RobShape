@@ -175,8 +175,21 @@ export interface HelixFeature extends FeatureBase {
   /** degrees, from world X (vertical axes) or the horizontal direction */
   startAngle?: number;
 }
+/**
+ * Imported geometry (a STEP file) as plain parts that later features can build on.
+ * Each placed copy of each solid becomes a part with id `<feature id>:<solid id>` (`#2`, `#3`... for copies).
+ * The STEP bytes live in IndexedDB under `file` (store "steps").
+ */
+export interface ImportFeature extends FeatureBase {
+  type: 'import';
+  file: string;
+  fileName: string;
+  /** only these solids (ids from the file); all when absent */
+  parts?: string[];
+}
 export type Feature =
   | SketchFeature
+  | ImportFeature
   | SweepFeature
   | SplitFeature
   | DraftFeature
@@ -239,6 +252,8 @@ export interface MateConnector {
   flip: boolean;
   rot90: number;
   suppressed?: boolean;
+  /** A fixed frame in part coordinates (mm) used instead of `base`, e.g. a mate connector imported from Onshape. */
+  frame?: { origin: [number, number, number]; z: [number, number, number]; x: [number, number, number] };
 }
 export interface Mate {
   id: string;
@@ -289,6 +304,8 @@ export interface ImportedFile {
   name: string;
   fileName: string;
   parts: { id: string; name: string }[];
+  /** where the file placed each copy of its parts (column-major, mm); files imported before this was kept have none */
+  occurrences?: { part: string; T: number[]; path: string[] }[];
 }
 
 export interface RsDocument {

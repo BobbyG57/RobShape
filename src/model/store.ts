@@ -1,34 +1,13 @@
 import type { MeshPart } from '../kernel/types';
 import { normalizeDocument, type RsDocument } from './document';
+import { idb } from './idb.js';
 
 /**
  * Browser persistence in IndexedDB (no 5 MB localStorage cap, so imported STEP meshes fit).
- * Store "docs" holds the current document JSON; store "imports" holds meshes per imported file.
+ * Store "docs" holds the current document JSON, "imports" the meshes per imported file and
+ * "steps" the STEP bytes (so Part Studio Import features can rebuild after a reload). See idb.js.
  */
-const DB = 'robshape';
-let dbp: Promise<IDBDatabase> | null = null;
-
-function db() {
-  dbp ??= new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB, 1);
-    req.onupgradeneeded = () => {
-      req.result.createObjectStore('docs');
-      req.result.createObjectStore('imports');
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-  return dbp;
-}
-
-async function tx<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-  const d = await db();
-  return new Promise<T>((resolve, reject) => {
-    const req = fn(d.transaction(store, mode).objectStore(store));
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
+const tx = idb;
 
 export async function loadDocument(): Promise<RsDocument | null> {
   try {
@@ -72,4 +51,9 @@ export async function storeImport(fileId: string, parts: MeshPart[]) {
   meshes.set(fileId, parts);
   notify();
   await tx('imports', 'readwrite', (s) => s.put(parts, fileId)).catch(() => undefined);
+}
+
+/** Keep an imported file's STEP bytes, for Part Studio Import features. */
+export function storeStepBytes(fileId: string, bytes: ArrayBuffer) {
+  return tx('steps', 'readwrite', (s) => s.put(bytes, fileId)).catch(() => undefined);
 }

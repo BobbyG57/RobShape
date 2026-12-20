@@ -1,9 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Viewer, type DisplayMode, type ViewName } from '../viewer/Viewer';
 import { icons } from './icons';
+import { MeasurePanel, SectionPanel } from './ViewTools';
+import type { SectionDef } from '../viewer/section';
 
 interface Props {
   onReady: (v: Viewer | null) => void;
+  /** The active tab. Each tab keeps its own section view; measurements end when the tab changes. */
+  scope?: string;
 }
 
 const VIEWS: { id: ViewName; label: string; key: string }[] = [
@@ -22,12 +26,17 @@ const MODES: { id: DisplayMode; label: string }[] = [
   { id: 'wireframe', label: 'Hidden line (edges only)' },
 ];
 
-export function Viewport({ onReady }: Props) {
+export function Viewport({ onReady, scope }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const cubeHost = useRef<HTMLDivElement>(null);
   const viewer = useRef<Viewer | null>(null);
   const [menu, setMenu] = useState<'views' | 'display' | null>(null);
   const [mode, setMode] = useState<DisplayMode>('shadedEdges');
+  const [tool, setTool] = useState<'section' | 'measure' | null>(null);
+  const [sectionOn, setSectionOn] = useState(false);
+  const [labelLayer, setLabelLayer] = useState<HTMLDivElement | null>(null);
+  const closeTool = useCallback(() => setTool(null), []);
+
 
   useEffect(() => {
     const v = new Viewer(host.current!, cubeHost.current!);
@@ -51,6 +60,25 @@ export function Viewport({ onReady }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // One section view per tab: remember it when leaving a tab, put it back when returning.
+  // (After the effect above, so the viewer exists on first mount.)
+  const sections = useRef(new Map<string, SectionDef>());
+  useEffect(() => {
+    const v = viewer.current;
+    if (!v || scope == null) return;
+    const saved = sections.current.get(scope) ?? null;
+    v.setSection(saved);
+    setTool(null);
+    const l = (s: SectionDef | null) => {
+      setSectionOn(!!s);
+      if (s) sections.current.set(scope, s);
+      else sections.current.delete(scope);
+    };
+    l(saved);
+    v.sectionListeners.add(l);
+    return () => void v.sectionListeners.delete(l);
+  }, [scope]);
+
   return (
     <div className="viewport">
       <div className="viewport-host" ref={host} onMouseDown={() => setMenu(null)} />
@@ -61,6 +89,16 @@ export function Viewport({ onReady }: Props) {
         </button>
         <button title="Isometric (7)" onClick={() => viewer.current?.setView('iso')}>
           {icons.home}
+        </button>
+        <button
+          title={sectionOn ? 'Section view (on)' : 'Section view'}
+          className={tool === 'section' || sectionOn ? 'on' : ''}
+          onClick={() => setTool(tool === 'section' ? null : 'section')}
+        >
+          {icons.section}
+        </button>
+        <button title="Measure" className={tool === 'measure' ? 'on' : ''} onClick={() => setTool(tool === 'measure' ? null : 'measure')}>
+          {icons.measure}
         </button>
         <div className="vt-menu-wrap">
           <button title="Named views" className={menu === 'views' ? 'on' : ''} onClick={() => setMenu(menu === 'views' ? null : 'views')}>
@@ -96,6 +134,9 @@ export function Viewport({ onReady }: Props) {
           )}
         </div>
       </div>
+      <div className="measure-layer" ref={setLabelLayer} />
+      {tool === 'section' && viewer.current && <SectionPanel viewer={viewer.current} onClose={closeTool} />}
+      {tool === 'measure' && viewer.current && labelLayer && <MeasurePanel viewer={viewer.current} labelLayer={labelLayer} onClose={closeTool} />}
       <div className="mouse-hint">
         <span><b>Right drag</b> rotate</span>
         <span><b>Middle or Ctrl+right drag</b> pan</span>

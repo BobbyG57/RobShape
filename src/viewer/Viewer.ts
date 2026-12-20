@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { ViewCube } from './ViewCube';
+import { SectionCaps, type SectionDef } from './section';
+import { DOCUMENT_UNITS, type LengthFormat } from './lengthFormat';
 
 /** Named standard views. World is Z-up: Top = XY, Front = XZ, Right = YZ. */
 export type ViewName = 'front' | 'back' | 'top' | 'bottom' | 'left' | 'right' | 'iso';
@@ -69,6 +71,17 @@ export class Viewer {
   /** Editor overlays (sketches, triads, previews). Not touched by setBodies. */
   readonly overlay = new THREE.Group();
   interaction: Interaction | null = null;
+  /**
+   * A viewport tool (Measure, Section face pick) that takes the mouse ahead of the editor's interaction while
+   * it is on. Editors keep their own `interaction`; it comes back when the tool is set to null.
+   */
+  tool: Interaction | null = null;
+  /** How lengths are shown in viewport tools: the document unit unless overridden. */
+  lengths: LengthFormat = DOCUMENT_UNITS;
+  /** Fires when the section plane changes (set, moved or cleared). */
+  readonly sectionListeners = new Set<(s: SectionDef | null) => void>();
+  private sectionDef: SectionDef | null = null;
+  private caps: SectionCaps;
   /** Called every frame after rendering (for HTML labels that follow 3D points). */
   readonly frameListeners = new Set<() => void>();
   private tints = new Map<string, number>();
@@ -99,7 +112,8 @@ export class Viewer {
 
   constructor(container: HTMLElement, cubeContainer: HTMLElement) {
     this.container = container;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, stencil: true });
+    this.renderer.localClippingEnabled = true;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setClearColor(0x000000, 0);
     container.appendChild(this.renderer.domElement);
@@ -137,6 +151,7 @@ export class Viewer {
     this.scene.add(this.bodiesRoot, this.planesRoot, this.overlay);
     this.buildPlanes();
     this.buildOrigin();
+    this.caps = new SectionCaps(this.scene, this.bodiesRoot, () => this.contentSphere());
 
     this.cube = new ViewCube(cubeContainer, (dir) => this.animateTo(dir, false));
 
@@ -146,9 +161,9 @@ export class Viewer {
     el.addEventListener('pointermove', this.handleMove);
     el.addEventListener('pointerleave', () => {
       this.setHover(null);
-      this.interaction?.leave?.();
+      this.handler?.leave?.();
     });
-    el.addEventListener('dblclick', (e) => this.interaction?.dblclick?.(e as PointerEvent));
+    el.addEventListener('dblclick', (e) => this.handler?.dblclick?.(e as PointerEvent));
     el.addEventListener('contextmenu', (e) => e.preventDefault());
 
     this.resizeObs = new ResizeObserver(() => this.resize());
@@ -179,6 +194,30 @@ export class Viewer {
     this.applyDisplayMode();
     this.refreshColors();
     if (this.faded) this.applyFade();
+    this.caps.refresh();
+  }
+
+  // ---------- section view ----------
+
+  get section(): SectionDef | null {
+    return this.sectionDef;
+  }
+
+  /** Cut every body with a plane (null turns the section view off). */
+  setSection(s: SectionDef | null) {
+    this.sectionDef = s;
+    this.caps.set(s);
+    for (const l of this.sectionListeners) l(s);
+  }
+
+  /** True when a world point is on the kept side of the section plane (always true with no section). */
+  keepsPoint(p: THREE.Vector3) {
+    return this.caps.keeps(p);
+  }
+
+  /** Bounding sphere of the visible bodies (or the datum planes when there are none). */
+  contentBounds(): THREE.Sphere | null {
+    return this.contentSphere();
   }
 
   /** Fade parts back (while sketching) so the sketch reads on top. */
@@ -244,7 +283,8 @@ export class Viewer {
     this.bodiesRoot.traverseVisible((o) => {
       if ((o as THREE.Mesh).isMesh) meshes.push(o);
     });
-    const hit = this.raycaster.intersectObjects(meshes, false)[0];
+    // with a section on, the cut-away side cannot be hovered or picked
+    const hit = this.raycaster.intersectObjects(meshes, false).find((h) => this.caps.keeps(h.point));
     if (!hit) return null;
     const normal = hit.face ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld) : null;
     return { bodyId: hit.object.userData.bodyId, point: hit.point.clone(), normal, faceIndex: hit.faceIndex ?? -1, object: hit.object as THREE.Mesh };
@@ -399,6 +439,7 @@ export class Viewer {
     this.frame = requestAnimationFrame(this.tick);
     if (this.anim && !this.anim(now)) this.anim = null;
     if (!this.anim) this.controls.update();
+    this.caps.sync(this.pixelSize());
     this.renderer.render(this.scene, this.camera);
     this.cube.sync(this.camera);
     for (const l of this.frameListeners) l();
@@ -408,9 +449,14 @@ export class Viewer {
     return this.hitBody(e)?.bodyId ?? null;
   }
 
+  /** Who gets the mouse: a viewport tool first, then the editor. */
+  private get handler(): Interaction | null {
+    return this.tool ?? this.interaction;
+  }
+
   private handleDown = (e: PointerEvent) => {
     this.downAt = { x: e.clientX, y: e.clientY, button: e.button };
-    if (e.button === 0 && this.interaction?.down?.(e)) {
+    if (e.button === 0 && this.handler?.down?.(e)) {
       this.dragOwned = true;
       this.controls.enabled = false;
       this.renderer.domElement.setPointerCapture(e.pointerId);
@@ -420,31 +466,31 @@ export class Viewer {
   private handleUp = (e: PointerEvent) => {
     const d = this.downAt;
     this.downAt = null;
-    if (e.button === 0) this.interaction?.up?.(e);
+    if (e.button === 0) this.handler?.up?.(e);
     if (this.dragOwned) {
       this.dragOwned = false;
       this.controls.enabled = true;
     }
     if (!d || d.button !== 0 || e.button !== 0) return;
     if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 4) return;
-    if (this.interaction?.click?.(e)) return;
+    if (this.handler?.click?.(e)) return;
     this.onPick(this.pick(e), e.shiftKey || e.ctrlKey || e.metaKey);
   };
 
   private handleMove = (e: PointerEvent) => {
     if (this.dragOwned) {
-      this.interaction?.move?.(e);
+      this.handler?.move?.(e);
       return;
     }
     if (e.buttons !== 0) return; // no preselection while dragging the view
-    this.interaction?.hover?.(e);
-    this.setHover(this.bodyHover ? this.pick(e) : null);
+    this.handler?.hover?.(e);
+    this.setHover(this.bodyHover && !this.tool ? this.pick(e) : null);
   };
 
   private setHover(id: string | null) {
     if (id === this.hoveredId) return;
     this.hoveredId = id;
-    if (!this.interaction) this.renderer.domElement.style.cursor = id ? 'pointer' : '';
+    if (!this.handler) this.renderer.domElement.style.cursor = id ? 'pointer' : '';
     this.refreshColors();
     this.onHover(id);
   }

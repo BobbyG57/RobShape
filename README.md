@@ -16,6 +16,11 @@ A stripped-down, Onshape-style CAD tool in the browser, with a blue palette. A d
   to the second. Fastened, Slider and Planar mates (Revolute is in the mate dialog) with Flip primary, Reorient and an
   optional offset. **Mate connector** tool for named connectors with their own offset. Fix, Group, Hide / Isolate /
   Show all, a right-click menu on parts, and dragging parts along their free motion.
+- **View tools** (right edge of the view, both tab kinds): **Section view** cuts everything with the Top, Front or Right
+  plane or a clicked flat face, with an offset slider, Flip and Look at; cut faces are hatched and each tab keeps its own
+  section. **Measure** is a tape measure: click two points (they snap to vertices, hole and face centres, edge midpoints
+  and edges) for the distance plus ΔX / ΔY / ΔZ, the gap between parallel flat faces, or the angle between flat faces.
+  Results and the section offset follow the document unit.
 - **Documents page** (the home page, or click the RobShape logo): every document in this browser, in folders you
   create, rename, nest and drag documents into. A Recently opened strip with thumbnails, sort by name, modified, last
   opened or created (list or thumbnail view), search, a right-click menu (open, rename, move to, duplicate, trash),

@@ -113,6 +113,19 @@ export interface ShellFeature extends FeatureBase {
   outward?: boolean;
   faces: FaceRef[];
 }
+/**
+ * Move face (direct edit), for parts without history such as imports. offset: each face moves along
+ * its own normal (positive = out of the material: a flat face moves out, a hole shrinks, a boss grows).
+ * translate: faces move by `distance` along X, Y, Z or the first face's normal.
+ */
+export interface MoveFaceFeature extends FeatureBase {
+  type: 'moveFace';
+  mode: 'offset' | 'translate';
+  distance: number;
+  dir?: 'normal' | 'x' | 'y' | 'z';
+  flip?: boolean;
+  faces: FaceRef[];
+}
 export interface BooleanFeature extends FeatureBase {
   type: 'boolean';
   op: 'union' | 'subtract' | 'intersect';
@@ -198,6 +211,7 @@ export type Feature =
   | RevolveFeature
   | FilletFeature
   | ShellFeature
+  | MoveFaceFeature
   | BooleanFeature
   | PlaneFeature;
 export type FeatureType = Feature['type'];

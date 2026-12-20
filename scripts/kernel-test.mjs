@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import * as R from 'replicad';
 import opencascade from 'replicad-opencascadejs';
-import { init, rebuild, meshBodies, meshCurves, importStep, readStep } from '../src/kernel/kernel.js';
+import { init, rebuild, meshBodies, meshCurves, importStep, readStep, exportStepBytes, isValidShape } from '../src/kernel/kernel.js';
 import { stepStructure } from '../src/kernel/stepStructure.js';
 
 const require = createRequire(import.meta.url);
@@ -273,6 +273,55 @@ const boxFeats = [
     const w = r.curves[0]?.wire;
     check(r.status.hx.ok && w && near(w.startPoint.z, flip ? 25 : 0, 1e-6) && near(w.endPoint.z, flip ? 0 : 25, 1e-6), `helix on a cylinder face spans its length (flip ${flip})`);
   }
+}
+
+// Move face: direct edits on a part with no history (an imported plate with a Ø10 hole and a Ø8 boss)
+{
+  const src = rebuild([
+    { id: 's', type: 'sketch', name: 'S', plane: 'XY', offset: 0, ents: [{ id: 'r', t: 'rect', p: [[0, 0], [40, 30]] }, { id: 'h', t: 'circle', c: [10, 15], r: 5 }] },
+    { id: 'e', type: 'extrude', name: 'E', sketch: 's', depth: 10, op: 'new' },
+    { id: 'b', type: 'sketch', name: 'B', plane: 'XY', offset: 10, ents: [{ id: 'c', t: 'circle', c: [30, 15], r: 4 }] },
+    { id: 'eb', type: 'extrude', name: 'EB', sketch: 'b', depth: 6, op: 'add' },
+  ]).bodies[0];
+  src.name = 'Plate';
+  const read = readStep(await exportStepBytes([src]));
+  const imports = new Map([['P', read]]);
+  const imp = { id: 'im', type: 'import', name: 'Import 1', file: 'P', fileName: 'plate.step' };
+  const plate = rebuild([imp], { imports }).bodies[0];
+  check(plate.name === 'Plate' && isValidShape(plate.shape), 'exported part comes back named and valid');
+  const P = plate.id, V0 = vol(plate.shape);
+  const fi = (want) => plate.shape.faces.findIndex(want);
+  const top = fi((f) => f.geomType === 'PLANE' && f.normalAt().z > 0.99 && near(f.center.z, 10, 1e-6));
+  const side = fi((f) => f.geomType === 'PLANE' && f.normalAt().x > 0.99);
+  const hole = plate.shape.faces.map((f, i) => [f, i]).filter(([f]) => f.geomType === 'CYLINDRE' && near(f.boundingBox.center[0], 10, 1e-3)).map(([, i]) => i);
+  const boss = plate.shape.faces.map((f, i) => [f, i]).filter(([f]) => f.geomType === 'CYLINDRE' && near(f.boundingBox.center[0], 30, 1e-3)).map(([, i]) => i);
+  check(top >= 0 && side >= 0 && hole.length && boss.length, `found top ${top}, side ${side}, hole ${hole}, boss ${boss}`);
+  const mv = (o) => { const r = rebuild([imp, { id: 'mf', type: 'moveFace', name: 'Move face 1', mode: 'offset', ...o }], { imports }); return { st: r.status.mf, b: r.bodies[0] }; };
+  const ref = (fs) => fs.map((f) => ({ b: P, f }));
+  let m = mv({ distance: 2, faces: ref([top]) });
+  check(m.st.ok && !m.st.warning && near(m.b.shape.boundingBox.bounds[1][2], 16, 1e-6) && near(vol(m.b.shape), V0 + 2 * (1200 - 25 * Math.PI - 16 * Math.PI), 1e-3), 'offset top face out 2 mm: ' + JSON.stringify(m.st));
+  m = mv({ distance: -3, faces: ref([side]) });
+  check(m.st.ok && near(m.b.shape.boundingBox.bounds[1][0], 37, 1e-6) && near(vol(m.b.shape), V0 - 3 * 300, 1e-3), 'offset side face in 3 mm: ' + JSON.stringify(m.st));
+  m = mv({ distance: -1, faces: ref(hole) });
+  check(m.st.ok && near(vol(m.b.shape), V0 - Math.PI * (36 - 25) * 10, 1e-3), 'hole Ø10 -> Ø12 (offset -1): ' + JSON.stringify(m.st));
+  m = mv({ distance: 2, faces: ref(hole) });
+  check(m.st.ok && near(vol(m.b.shape), V0 + Math.PI * (25 - 9) * 10, 1e-3), 'hole Ø10 -> Ø6 (offset +2): ' + JSON.stringify(m.st));
+  m = mv({ distance: 1, faces: ref(boss) });
+  check(m.st.ok && near(vol(m.b.shape), V0 + Math.PI * (25 - 16) * 6, 1e-3), 'boss Ø8 -> Ø10 (offset +1): ' + JSON.stringify(m.st));
+  m = mv({ mode: 'translate', dir: 'x', distance: 5, faces: ref(hole) });
+  const moved = m.b && m.b.shape.faces.filter((f) => f.geomType === 'CYLINDRE' && f.boundingBox.bounds[1][2] <= 10 + 1e-6);
+  check(m.st.ok && near(vol(m.b.shape), V0, 1e-3) && moved.some((f) => near(f.boundingBox.center[0], 15, 1e-3)), 'move hole 5 mm along X: ' + JSON.stringify(m.st));
+  m = mv({ mode: 'translate', dir: 'x', distance: 5, faces: ref([top]) });
+  check(!m.st.ok && /normal/.test(m.st.error), 'a flat face cannot slide sideways: ' + m.st.error);
+  m = mv({ distance: -6, faces: ref(hole) });
+  check(m.st.ok, 'hole Ø10 -> Ø22 (offset -6): ' + JSON.stringify(m.st));
+  m = mv({ distance: 5, faces: ref(hole) });
+  check(!m.st.ok && /close/.test(m.st.error), 'closing a hole completely is refused: ' + m.st.error);
+  // exported STEP keeps the edit exactly
+  m = mv({ distance: -1, faces: ref(hole) });
+  const back = readStep(await exportStepBytes([m.b]));
+  const bs = [...back.solids.values()][0];
+  check(near(vol(bs.shape), vol(m.b.shape), 1e-6) && bs.name === 'Plate', 'edited part exports to STEP exactly');
 }
 
 console.log(failed ? `${failed} failed` : 'all passed');

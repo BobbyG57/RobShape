@@ -33,6 +33,7 @@ class KernelClient {
         if (m.type === 'superseded') p.resolve(null);
         else if (m.type === 'result') p.resolve({ status: m.status, bodies: m.bodies, curves: m.curves ?? [], error: m.error, ms: m.ms });
         else if (m.type === 'stepResult') (m.error ? p.reject(new Error(m.error)) : p.resolve(m.result));
+        else if (m.type === 'stepFile') (m.error ? p.reject(new Error(m.error)) : p.resolve(m.bytes));
       }
     };
     w.onerror = (e) => this.setState({ phase: 'failed', error: e.message || 'Kernel worker failed to start' });
@@ -73,6 +74,11 @@ class KernelClient {
     this.cache.set(key, p);
     if (this.cache.size > 60) this.cache.delete(this.cache.keys().next().value!);
     return p;
+  }
+
+  /** Write a Part Studio's parts (all, or the given part ids) as one STEP file in mm. */
+  exportStep(features: Feature[], upTo: number, parts?: string[]): Promise<Uint8Array> {
+    return this.send<Uint8Array>({ type: 'exportStep', features, upTo, parts });
   }
 
   /** Read a STEP file. With a file id, the worker keeps its solids for Part Studio Import features. */

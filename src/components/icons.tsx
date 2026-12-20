@@ -23,6 +23,7 @@ export const icons = {
   revolve: <I><ellipse cx="10" cy="14" rx="7" ry="3" /><path d="M10 3v11" /><path d="M10 4h4l-1 10" fill={B} /><path d="m15 9 2-1-1 2" /></I>,
   fillet: <I><path d="M3 17V7h4a6 6 0 0 0 6 6h4v4z" fill={B} /><path d="M7 7a6 6 0 0 0 6 6" /></I>,
   chamfer: <I><path d="M3 17V7h5l5 5v5z" fill={B} /><path d="m8 7 5 5" /></I>,
+  moveFace: <I><path d="M3 9h8v8H3z" /><path d="M11 9l4-4M11 17l4-4M3 9l4-4h8v8" strokeDasharray="2 2" /><path d="M13 3l4 0 0 4" /></I>,
   shell: <I><path d="M3 6h14v11H3z" /><path d="M6 6v8h8V6" fill={B} /></I>,
   hole: <I><path d="M3 8h14v9H3z" /><path d="M8 8v9M12 8v9" strokeDasharray="2 1.5" /><ellipse cx="10" cy="8" rx="2" ry="1" fill={B} /></I>,
   linearPattern: <I><rect x="3" y="7" width="4" height="6" fill={B} /><rect x="8.5" y="7" width="4" height="6" /><rect x="14" y="7" width="3" height="6" /></I>,

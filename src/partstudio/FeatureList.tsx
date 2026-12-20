@@ -15,6 +15,8 @@ interface Props {
   onTogglePlane: (p: PlaneName) => void;
   onHoverPlane: (p: PlaneName | null) => void;
   onSelectPart: (id: string, additive: boolean) => void;
+  /** Export the selected parts (or all parts) as STEP; null while an export runs. */
+  onExportStep: (() => void) | null;
   onEdit: (featureId: string) => void;
   onToggleSuppress: (featureId: string) => void;
   onToggleShow: (featureId: string) => void;
@@ -147,6 +149,11 @@ export function FeatureList(p: Props) {
               <span className="fl-name">{part.name}</span>
             </div>
           ))}
+          {p.parts.length > 0 && (
+            <button className="link-btn" disabled={!p.onExportStep} onClick={() => p.onExportStep?.()} title="Download a STEP file (mm) of these parts">
+              {icons.download} {!p.onExportStep ? 'Exporting…' : p.selectedParts.length ? `Export ${p.selectedParts.length} selected as STEP` : 'Export all parts as STEP'}
+            </button>
+          )}
         </Section>
       </div>
     </div>

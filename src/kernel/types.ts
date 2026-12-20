@@ -29,6 +29,8 @@ export interface MeshPart {
   /** OpenCascade surface type per face ('PLANE', 'CYLINDRE', ...) and curve type per edge ('LINE', 'CIRCLE', ...) */
   faceKinds?: string[];
   edgeKinds?: string[];
+  /** per edge: its two faces meet tangentially (cannot be filleted itself) */
+  edgeSmooth?: boolean[];
   connectors: Connector[];
   /** Colour from an imported file (r, g, b in 0..1, sRGB). */
   color?: [number, number, number];

@@ -188,6 +188,25 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     () => (result?.bodies ?? []).map((b) => ({ id: b.id, part: b, object: buildPartObject(b, { pickableEdges: true }) })),
     [result],
   );
+  // parts hidden from the Parts list
+  const hiddenKey = (ps.hiddenParts ?? []).join('|');
+  useEffect(() => {
+    const hidden = new Set(ps.hiddenParts ?? []);
+    for (const o of objects) o.object.visible = !hidden.has(o.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewer, objects, hiddenKey]);
+  const setPartsHidden = useCallback(
+    (ids: string[] | 'all', hidden: boolean) => {
+      commit((p) => {
+        const cur = new Set(p.hiddenParts ?? []);
+        if (ids === 'all') cur.clear();
+        else for (const id of ids) hidden ? cur.add(id) : cur.delete(id);
+        return { ...p, hiddenParts: cur.size ? [...cur] : undefined };
+      });
+      if (hidden && ids !== 'all') setSelParts((sel) => sel.filter((id) => !ids.includes(id)));
+    },
+    [commit],
+  );
   const firstFit = useRef(false);
   useEffect(() => {
     viewer.setBodies(objects);
@@ -319,13 +338,22 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewer, objects, pickedKey]);
 
-  // the result of a draft / split / fillet... while it is being edited, as blue edges over the model
+  // the result of a draft / split / fillet... while it is being edited: the edges it makes, in blue over
+  // the model (edges the parts already have are left out, so a busy imported part is not all blue)
   useEffect(() => {
     if (!preview?.bodies.length) return;
+    const key = (e: Float32Array) => {
+      const k = Math.floor(e.length / 6) * 3; // a point in the middle of the line list
+      return `${Math.round(e[k] * 100)},${Math.round(e[k + 1] * 100)},${Math.round(e[k + 2] * 100)},${e.length}`;
+    };
+    const have = new Set<string>();
+    for (const o of objects) if (o.object.visible) for (const e of o.part.edges) have.add(key(e));
     const g = new THREE.Group();
     const mat = new THREE.LineBasicMaterial({ color: COLORS.plane, transparent: true, opacity: 0.9, depthTest: false });
+    const hid = new Set(ps.hiddenParts ?? []);
     for (const b of preview.bodies)
-      for (const e of b.edges) {
+      for (const e of hid.has(b.id) ? [] : b.edges) {
+        if (e.length < 6 || have.has(key(e))) continue;
         const geo = new THREE.BufferGeometry();
         geo.setAttribute('position', new THREE.BufferAttribute(e, 3));
         const l = new THREE.LineSegments(geo, mat);
@@ -338,7 +366,8 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       g.traverse((c) => (c as THREE.LineSegments).geometry?.dispose());
       mat.dispose();
     };
-  }, [viewer, preview]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewer, preview, objects, hiddenKey]);
 
   // helixes and other curves
   const editingCurve = editing?.draft.type === 'helix' ? editing.draft.id : null;
@@ -596,18 +625,41 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
   useEffect(() => {
     if (draftType === 'sketch' && !pickingPlane) return;
     let hoverEdge: THREE.LineSegments | null = null;
+    // fillet and chamfer only offer sharp edges: smooth edges (faces blending into each other) and
+    // seams of round faces cannot be rounded, and imported parts are full of them
+    const sharpOnly = draftType === 'fillet' || draftType === 'chamfer';
     const edgeObjects = () => {
       const out: THREE.Object3D[] = [];
-      for (const o of objects) o.object.traverse((c) => c.userData.edgeIndex !== undefined && out.push(c));
+      for (const o of objects) {
+        if (!o.object.visible) continue;
+        const smooth = o.part.edgeSmooth;
+        o.object.traverse((c) => {
+          if (c.userData.edgeIndex === undefined) return;
+          if (sharpOnly && smooth?.[c.userData.edgeIndex]) return;
+          out.push(c);
+        });
+      }
       return out;
     };
+    /** The edge under the pointer, among the edges in front (not hidden behind a face). */
     const pickEdge = (e: PointerEvent) => {
+      const body = viewer.hitBody(e);
       const ray = viewer.ray(e);
       const before = ray.params.Line.threshold;
-      ray.params.Line.threshold = viewer.pixelSize() * 6;
-      const hit = ray.intersectObjects(edgeObjects(), false)[0];
+      const px = viewer.pixelSize();
+      ray.params.Line.threshold = px * 6;
+      const hits = ray.intersectObjects(edgeObjects(), false);
       ray.params.Line.threshold = before;
-      return (hit?.object as THREE.LineSegments) ?? null;
+      const front = body ? body.point.distanceTo(ray.ray.origin) + px * 4 : Infinity;
+      // nearest to the pointer among the visible ones, so a crowded corner picks the edge it points at
+      let best: THREE.Intersection | null = null;
+      let bestD = Infinity;
+      for (const h of hits) {
+        if (h.distance > front) continue;
+        const d = ray.ray.distanceSqToPoint(h.point);
+        if (d < bestD) { bestD = d; best = h; }
+      }
+      return (best?.object as THREE.LineSegments) ?? null;
     };
     const paintHover = (l: THREE.LineSegments | null) => {
       if (hoverEdge === l) return;
@@ -1267,8 +1319,10 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
             ps={ps}
             status={editing ? {} : (result?.status ?? {})}
             editingId={editing?.draft.id ?? null}
-            parts={(editing ? [] : (result?.bodies ?? [])).map((b) => ({ id: b.id, name: b.name }))}
+            parts={(result?.bodies ?? []).map((b) => ({ id: b.id, name: b.name }))}
             selectedParts={selParts}
+            hiddenParts={ps.hiddenParts ?? []}
+            onSetPartsHidden={setPartsHidden}
             planeVisible={planeVisible}
             onTogglePlane={(p) => setPlaneVisible((v) => ({ ...v, [p]: !v[p] }))}
             onHoverPlane={(p) => viewer.highlightPlane(p)}

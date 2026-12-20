@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import * as R from 'replicad';
 import opencascade from 'replicad-opencascadejs';
-import { init, rebuild, meshBodies, meshCurves, importStep, readStep, exportStepBytes, isValidShape } from '../src/kernel/kernel.js';
+import { init, rebuild, meshBodies, meshCurves, importStep, readStep, exportStepBytes, isValidShape, smoothEdges } from '../src/kernel/kernel.js';
 import { stepStructure } from '../src/kernel/stepStructure.js';
 
 const require = createRequire(import.meta.url);
@@ -324,5 +324,22 @@ const boxFeats = [
   check(near(vol(bs.shape), vol(m.b.shape), 1e-6) && bs.name === 'Plate', 'edited part exports to STEP exactly');
 }
 
+{
+  // smooth edges (where a fillet meets its faces) and seams are not offered for fillets, and say why
+  const rounded = R.makeBaseBox(30, 20, 10).fillet(3, (f) => f.inDirection("X").containsPoint([0, -10, 10]));
+  const read = readStep(await exportStepBytes([{ shape: rounded, name: 'Rounded', color: null }]));
+  const imports = new Map([['R', read]]);
+  const imp = { id: 'ri', type: 'import', name: 'Import 1', file: 'R', fileName: 'r.step' };
+  const body = rebuild([imp], { imports }).bodies[0];
+  const sm = smoothEdges(body.shape);
+  check(sm.filter(Boolean).length === 2, `two smooth edges beside the fillet (got ${sm.filter(Boolean).length})`);
+  const m = meshBodies([body])[0];
+  check(m.edgeSmooth?.length === body.shape.edges.length, 'meshes carry edgeSmooth');
+  const fil = (e) => rebuild([imp, { id: 'rf', type: 'fillet', name: 'Fillet 1', radius: 1, edges: [{ b: body.id, e }] }], { imports }).status.rf;
+  const st = fil(sm.indexOf(true));
+  check(!st.ok && /smooth/.test(st.error), `fillet on a smooth edge explains itself (${st.error})`);
+  const sharp = sm.map((v, i) => (v ? -1 : i)).filter((i) => i >= 0 && Math.abs(body.shape.edges[i].length - 30) < 1e-6)[0];
+  check(fil(sharp).ok, 'fillet on a sharp edge of an imported part builds');
+}
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

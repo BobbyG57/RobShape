@@ -227,6 +227,8 @@ export interface PartStudio {
   features: Feature[];
   /** Features at index >= rollback are rolled back (not built). null = at the end. */
   rollback: number | null;
+  /** Parts hidden in the view (body ids). */
+  hiddenParts?: string[];
 }
 
 /** Where an assembly instance's geometry comes from. */

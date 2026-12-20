@@ -22,6 +22,9 @@ export interface MeshPart {
   faceGroups: { start: number; count: number; faceId: number }[];
   /** Line-segment positions per B-rep edge. */
   edges: Float32Array[];
+  /** OpenCascade surface type per face ('PLANE', 'CYLINDRE', ...) and curve type per edge ('LINE', 'CIRCLE', ...) */
+  faceKinds?: string[];
+  edgeKinds?: string[];
   connectors: Connector[];
 }
 
@@ -41,9 +44,17 @@ export interface FeatureStatus {
   error?: string;
 }
 
+/** A curve feature (helix), meshed as a line list. */
+export interface MeshCurve {
+  id: string;
+  name: string;
+  lines: Float32Array;
+}
+
 export interface RebuildResult {
   status: Record<string, FeatureStatus>;
   bodies: MeshPart[];
+  curves: MeshCurve[];
   error?: string;
   ms: number;
 }

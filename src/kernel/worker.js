@@ -2,7 +2,7 @@
 // and imports STEP files on request. One worker serves every tab.
 import opencascade from 'replicad-opencascadejs';
 import wasmUrl from 'replicad-opencascadejs/wasm?url';
-import { init, rebuild, meshBodies, importStep } from './kernel.js';
+import { init, rebuild, meshBodies, meshCurves, importStep } from './kernel.js';
 
 async function fetchWasm(url) {
   const res = await fetch(url);
@@ -46,12 +46,13 @@ onmessage = async (ev) => {
     if (latest.get(msg.channel) !== msg.reqId) return postMessage({ type: 'superseded', reqId: msg.reqId });
     const t = Date.now();
     try {
-      const { bodies, status } = rebuild(msg.features, { upTo: msg.upTo });
+      const { bodies, status, curves } = rebuild(msg.features, { upTo: msg.upTo });
       const meshes = meshBodies(bodies);
-      for (const b of bodies) try { b.shape.delete(); } catch { /* freed */ }
-      postMessage({ type: 'result', reqId: msg.reqId, status, bodies: meshes, ms: Date.now() - t }, transferables(meshes));
+      const lines = meshCurves(curves);
+      for (const b of [...bodies, ...curves]) try { (b.shape || b.wire).delete(); } catch { /* freed */ }
+      postMessage({ type: 'result', reqId: msg.reqId, status, bodies: meshes, curves: lines, ms: Date.now() - t }, [...transferables(meshes), ...lines.map((c) => c.lines.buffer)]);
     } catch (err) {
-      postMessage({ type: 'result', reqId: msg.reqId, status: {}, bodies: [], error: message(err), ms: Date.now() - t });
+      postMessage({ type: 'result', reqId: msg.reqId, status: {}, bodies: [], curves: [], error: message(err), ms: Date.now() - t });
     }
   } else if (msg.type === 'importStep') {
     await ready;

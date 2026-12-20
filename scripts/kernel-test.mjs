@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import * as R from 'replicad';
 import opencascade from 'replicad-opencascadejs';
-import { init, rebuild, meshBodies, importStep } from '../src/kernel/kernel.js';
+import { init, rebuild, meshBodies, meshCurves, importStep } from '../src/kernel/kernel.js';
 
 const require = createRequire(import.meta.url);
 const wasm = readFileSync(require.resolve('replicad-opencascadejs/wasm'));
@@ -85,5 +85,69 @@ if (process.env.WRITE_STEP) writeFileSync(process.env.WRITE_STEP, bytes); // sam
 const parts = await importStep(bytes, 'roundtrip.step');
 check(parts.length === 2, `STEP import gives one part per solid (got ${parts.length})`);
 check(parts.every((p) => p.vertices.length > 0), 'imported parts are meshed');
+
+// ---------- sweep, helix, draft, split ----------
+const vol = (sh) => R.measureVolume(sh);
+const near = (a, b, tol = 0.5) => Math.abs(a - b) < tol;
+const boxFeats = [
+  { id: 'bs', type: 'sketch', name: 'BS', plane: 'XY', offset: 0, ents: [{ id: 'r', t: 'rect', p: [[-20, -10], [20, 10]] }] },
+  { id: 'bx', type: 'extrude', name: 'Box', sketch: 'bs', depth: 30, op: 'new' },
+];
+{
+  const shape = rebuild(boxFeats).bodies[0].shape;
+  const sides = shape.faces.map((f, i) => [f, i]).filter(([f]) => Math.abs(f.normalAt(f.center).z) < 0.1).map(([, i]) => ({ b: 'bx', f: i }));
+  const bottom = shape.faces.findIndex((f) => f.normalAt(f.center).z < -0.9);
+  const topArea = (sh) => R.measureArea(sh.faces.find((f) => f.geomType === 'PLANE' && f.normalAt(f.center).z > 0.9));
+  const draft = (extra) => rebuild([...boxFeats, { id: 'dr', type: 'draft', name: 'Draft', angle: 5, faces: sides, ...extra }]);
+  const t = 30 * Math.tan((5 * Math.PI) / 180);
+  let r = draft({});
+  check(r.status.dr.ok && near(topArea(r.bodies[0].shape), (40 - 2 * t) * (20 - 2 * t)), 'draft (fixed at bottom) narrows the top: ' + JSON.stringify(r.status.dr));
+  r = draft({ outward: true });
+  check(r.status.dr.ok && near(topArea(r.bodies[0].shape), (40 + 2 * t) * (20 + 2 * t)), 'draft outward widens the top');
+  r = draft({ fixedAt: 'top' });
+  check(r.status.dr.ok && near(topArea(r.bodies[0].shape), 800), 'draft fixed at top keeps the top');
+  r = draft({ neutral: { b: 'bx', f: bottom } });
+  check(r.status.dr.ok && near(topArea(r.bodies[0].shape), (40 - 2 * t) * (20 - 2 * t)), 'draft with a picked fixed face');
+
+  r = rebuild([...boxFeats, { id: 'sp', type: 'split', name: 'Split', targets: ['bx'], tool: { plane: 'XZ' }, keep: 'both' }]);
+  check(r.status.sp.ok && r.bodies.length === 2 && r.bodies.every((b) => near(vol(b.shape), 12000)) && r.bodies[0].id === 'bx', 'split by Front plane gives two halves');
+  r = rebuild([...boxFeats, { id: 'sp', type: 'split', name: 'Split', targets: ['bx'], tool: { plane: 'XY' }, keep: 'both' }]);
+  check(!r.status.sp.ok, 'split by a plane that misses the part fails: ' + r.status.sp.error);
+  r = rebuild([...boxFeats, { id: 'pl2', type: 'plane', name: 'P', base: 'XY', offset: 10 },
+    { id: 'sp', type: 'split', name: 'Split', targets: ['bx'], tool: { planeRef: 'pl2' }, keep: 'front' }]);
+  check(r.status.sp.ok && r.bodies.length === 1 && near(vol(r.bodies[0].shape), 16000), 'split by a Plane feature, keep the side above');
+}
+{
+  // helix around a sketch circle, then a round wire swept along it (a spring)
+  const spring = [
+    { id: 'hs', type: 'sketch', name: 'HS', plane: 'XY', offset: 0, ents: [{ id: 'c', t: 'circle', c: [0, 0], r: 10 }] },
+    { id: 'hx', type: 'helix', name: 'Helix 1', ref: { circle: { sketch: 'hs', ent: 'c' } }, mode: 'pitch', pitch: 5, height: 20, turns: 4 },
+    { id: 'ps', type: 'sketch', name: 'Profile', plane: 'XZ', offset: 0, ents: [{ id: 'c', t: 'circle', c: [10, 0], r: 1 }] },
+    { id: 'sw', type: 'sweep', name: 'Sweep 1', sketch: 'ps', path: 'hx', op: 'new' },
+  ];
+  let r = rebuild(spring);
+  const s = r.curves[0]?.wire.startPoint;
+  check(r.status.hx.ok && s && near(s.x, 10, 1e-6) && near(s.y, 0, 1e-6), 'helix starts on +X');
+  check(meshCurves(r.curves)[0].lines.length > 100, 'helix meshes to lines');
+  check(r.status.sw.ok && near(vol(r.bodies[0].shape), Math.PI * 4 * Math.hypot(20 * Math.PI, 5), 1), 'sweep along a helix (spring volume)');
+  // tube along line + arc + line, profile with a hole
+  r = rebuild([
+    { id: 'pa', type: 'sketch', name: 'Path', plane: 'XZ', offset: 0, ents: [
+      { id: 'a', t: 'line', p: [[0, 0], [0, 40]] }, { id: 'b', t: 'arc', c: [10, 40], p: [[10, 50], [0, 40]] }, { id: 'l2', t: 'line', p: [[40, 50], [10, 50]] }] },
+    { id: 'pr', type: 'sketch', name: 'Prof', plane: 'XY', offset: 0, ents: [{ id: 'o', t: 'circle', c: [0, 0], r: 4 }, { id: 'i', t: 'circle', c: [0, 0], r: 3 }] },
+    { id: 'sw', type: 'sweep', name: 'Sweep', sketch: 'pr', path: 'pa', op: 'new' }]);
+  check(r.status.sw.ok && near(vol(r.bodies[0].shape), Math.PI * 7 * (70 + 5 * Math.PI), 1), 'sweep a tube along line-arc-line: ' + JSON.stringify(r.status.sw));
+  // helix on a cylinder's face fits its length; flip starts at the other end
+  const cyl = [
+    { id: 'cs', type: 'sketch', name: 'C', plane: 'XY', offset: 0, ents: [{ id: 'c', t: 'circle', c: [0, 0], r: 8 }] },
+    { id: 'ce', type: 'extrude', name: 'E', sketch: 'cs', depth: 25, op: 'new' }];
+  const cf = rebuild(cyl).bodies[0].shape.faces.findIndex((f) => f.geomType === 'CYLINDRE');
+  for (const flip of [false, true]) {
+    r = rebuild([...cyl, { id: 'hx', type: 'helix', name: 'H', ref: { face: { b: 'ce', f: cf } }, mode: 'turns', turns: 3, height: 10, fitHeight: true, flip }]);
+    const w = r.curves[0]?.wire;
+    check(r.status.hx.ok && w && near(w.startPoint.z, flip ? 25 : 0, 1e-6) && near(w.endPoint.z, flip ? 0 : 25, 1e-6), `helix on a cylinder face spans its length (flip ${flip})`);
+  }
+}
+
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

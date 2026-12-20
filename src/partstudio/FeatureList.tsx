@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { icons } from '../components/icons';
 import type { FeatureStatus } from '../kernel/types';
-import { endIndex, type PartStudio } from '../model/document';
+import { endIndex, sketchUsed, type PartStudio } from '../model/document';
 import type { PlaneName } from '../viewer/Viewer';
 import { Filter, Section } from '../ui/ListParts';
 
@@ -51,7 +51,7 @@ export function FeatureList(p: Props) {
     if (!match(f.name)) return;
     const st = p.status[f.id];
     const err = st && !st.ok ? st.error : '';
-    const used = f.type === 'sketch' && p.ps.features.some((o) => (o.type === 'extrude' || o.type === 'revolve') && o.sketch === f.id);
+    const used = f.type === 'sketch' && sketchUsed(p.ps.features, f.id);
     rows.push(
       <div
         key={f.id}

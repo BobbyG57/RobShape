@@ -94,12 +94,17 @@ function inside(pt, P) {
 function drawingOf(pr) {
   if (pr.kind === 'rect') return R.drawRectangle(pr.x2 - pr.x1, pr.y2 - pr.y1).translate([(pr.x1 + pr.x2) / 2, (pr.y1 + pr.y2) / 2]);
   if (pr.kind === 'circle') return R.drawCircle(pr.r).translate(pr.c);
+  return penChain(pr, true);
+}
+
+// Draws a chain of lines / arcs / splines; closed chains skip the last line (close() draws it).
+function penChain(pr, closed) {
   let d = R.draw(pr.start);
   pr.chain.forEach(({ e, rev }, i) => {
     const [a, b] = entityEnds(e);
     const end = rev ? a : b;
     const last = i === pr.chain.length - 1;
-    if (e.t === 'line') { if (!last) d = d.lineTo(end); }
+    if (e.t === 'line') { if (!last || !closed) d = d.lineTo(end); }
     else if (e.t === 'arc') d = d.threePointsArcTo(end, arcPoint(e, 0.5));
     else if (e.t === 'spline') {
       let segs = splineBeziers(e.pts);
@@ -107,7 +112,7 @@ function drawingOf(pr) {
       for (const [, c1, c2, p3] of segs) d = d.cubicBezierCurveTo(p3, c1, c2);
     }
   });
-  return d.close();
+  return closed ? d.close() : d.done();
 }
 
 // Combine profiles with even/odd nesting: an outline inside another is a hole, an island inside a hole is solid again.
@@ -179,6 +184,7 @@ export function rebuild(features, { upTo = features.length } = {}) {
   const status = {};
   const byId = Object.fromEntries(features.map((f) => [f.id, f]));
   const frames = {}; // sketch id -> frame, resolved when the sketch replays
+  const curves = []; // {id, name, wire}: helixes (shown in the view, usable as sweep paths)
   for (let fi = 0; fi < Math.min(upTo, features.length); fi++) {
     const f = features[fi];
     if (f.suppressed) { status[f.id] = { ok: true, suppressed: true }; continue; }
@@ -192,6 +198,29 @@ export function rebuild(features, { upTo = features.length } = {}) {
       }
       if (f.type === 'plane') {
         if (!PLANES[f.base]) throw new Error('Pick a base plane');
+        status[f.id] = { ok: true };
+        continue;
+      }
+      if (f.type === 'helix') {
+        curves.push({ id: f.id, name: f.name, wire: helixWire(f, byId, frames, bodies) });
+        status[f.id] = { ok: true };
+        continue;
+      }
+      if (f.type === 'sweep') {
+        const sk = usableSketch(f.sketch, byId, status, frames, 'Pick a profile sketch');
+        const path = sweepPath(f.path, byId, status, frames, curves);
+        const profile = sketchDrawing(sk).sketchOnPlane(toPlane(frames[sk.id]));
+        const faces = profile.faces().faces;
+        let tool = null;
+        const along = (w) => R.genericSweep(w, path.wire, { frenet: path.helix, transitionMode: 'round' });
+        for (const face of faces) {
+          const holes = face.clone().innerWires(); // both calls free the face they are called on
+          let solid = along(face.outerWire());
+          for (const hole of holes) solid = solid.cut(along(hole));
+          tool = tool ? tool.fuse(solid) : solid;
+        }
+        if (!tool) throw new Error('Profile sketch has no region');
+        applyOp(bodies, tool, f);
         status[f.id] = { ok: true };
         continue;
       }
@@ -265,6 +294,10 @@ export function rebuild(features, { upTo = features.length } = {}) {
           }
           if (!f.keepTools) removeBodies(bodies, tools);
         }
+      } else if (f.type === 'draft') {
+        draftFaces(f, bodies);
+      } else if (f.type === 'split') {
+        splitParts(f, byId, bodies);
       }
       status[f.id] = { ok: true };
     } catch (err) {
@@ -272,7 +305,234 @@ export function rebuild(features, { upTo = features.length } = {}) {
       status[f.id] = { ok: false, error: err instanceof Error ? err.message : 'The geometry kernel could not build this. Try other references or sizes.' };
     }
   }
-  return { bodies, status };
+  return { bodies, status, curves };
+}
+
+function usableSketch(id, byId, status, frames, missing) {
+  const sk = byId[id];
+  if (!sk || sk.type !== 'sketch') throw new Error(missing);
+  if (status[sk.id] && status[sk.id].suppressed) throw new Error(sk.name + ' is suppressed');
+  if (!frames[sk.id]) throw new Error(sk.name + ' did not build');
+  return sk;
+}
+
+// ---------- sweep ----------
+/**
+ * The path of a sweep: a helix, or the curves of a sketch (lines, arcs, splines joined end to end
+ * into one chain, open or closed; a lone circle works too). Construction geometry is ignored.
+ */
+function sweepPath(id, byId, status, frames, curves) {
+  const pf = byId[id];
+  if (!pf) throw new Error('Pick a path');
+  if (pf.type === 'helix') {
+    const c = curves.find((k) => k.id === id);
+    if (!c) throw new Error(pf.name + ' did not build');
+    return { wire: c.wire.clone(), helix: true };
+  }
+  const sk = usableSketch(id, byId, status, frames, 'Pick a path');
+  const plane = toPlane(frames[sk.id]);
+  const ents = sk.ents.filter((e) => !e.construction);
+  const circles = ents.filter((e) => e.t === 'circle');
+  const edges = ents.filter((e) => entityEnds(e));
+  if (!edges.length && circles.length === 1) return { wire: R.drawCircle(circles[0].r).translate(circles[0].c).sketchOnPlane(plane).wire, helix: false };
+  if (!edges.length) throw new Error(sk.name + ' has no curves to follow');
+  if (circles.length) throw new Error('A path is one chain of curves; remove the circles from ' + sk.name);
+  const deg = new Map();
+  for (const e of edges) for (const p of entityEnds(e)) deg.set(key(p), (deg.get(key(p)) || 0) + 1);
+  if ([...deg.values()].some((n) => n > 2)) throw new Error('The path branches; a path is one chain of curves');
+  // start from a free end when the chain is open
+  const first = edges.find((e) => entityEnds(e).some((p) => deg.get(key(p)) === 1)) || edges[0];
+  const [a0, b0] = entityEnds(first);
+  const startRev = deg.get(key(a0)) !== 1 && deg.get(key(b0)) === 1;
+  const chain = [{ e: first, rev: startRev }];
+  let at = startRev ? a0 : b0;
+  const start = startRev ? b0 : a0;
+  while (chain.length < edges.length) {
+    const next = edges.find((e) => !chain.some((c) => c.e === e) && entityEnds(e).some((p) => key(p) === key(at)));
+    if (!next) break;
+    const [a, b] = entityEnds(next);
+    const rev = key(a) !== key(at);
+    chain.push({ e: next, rev });
+    at = rev ? a : b;
+  }
+  if (chain.length < edges.length) throw new Error('The path has gaps; its curves must join end to end');
+  const closed = key(at) === key(start) && chain.length > 1;
+  return { wire: penChain({ start, chain }, closed).sketchOnPlane(plane).wire, helix: false };
+}
+
+// ---------- helix ----------
+/**
+ * Axis of a helix: a circle in a sketch, a circular edge, or a cylindrical face of a part.
+ * A cylindrical face also gives its own length (used when fitHeight is on) and starts at one end.
+ */
+function helixAxis(f, byId, frames, bodies) {
+  const ref = f.ref || {};
+  if (ref.circle) {
+    const sk = byId[ref.circle.sketch];
+    const fr = sk && frames[sk.id];
+    const e = sk && sk.ents.find((x) => x.id === ref.circle.ent);
+    if (!fr || !e) throw new Error('Circle reference lost (sketch changed)');
+    const r = e.t === 'circle' ? e.r : e.t === 'arc' ? Math.hypot(e.p[0][0] - e.c[0], e.p[0][1] - e.c[1]) : 0;
+    if (!(r > 0)) throw new Error('Pick a circle');
+    const c = add3(fr.o, add3(mul3(fr.x, e.c[0]), mul3(fr.y, e.c[1])));
+    return { c, d: [...fr.n], r };
+  }
+  if (ref.edge) {
+    const edge = bodyOf(bodies, ref.edge.b).shape.edges[ref.edge.e];
+    if (!edge) throw new Error('Edge reference lost (part changed)');
+    const cc = edge.geomType === 'CIRCLE' && circleOfEdge(edge);
+    if (!cc) throw new Error('Pick a circular edge or a cylindrical face');
+    // run along the part rather than away from it
+    const [lo, hi] = bodyOf(bodies, ref.edge.b).shape.boundingBox.bounds;
+    const mid = lo.map((v, i) => (v + hi[i]) / 2);
+    return { c: cc.c, d: dot(sub(mid, cc.c), cc.n) < -EPS ? mul3(cc.n, -1) : cc.n, r: cc.r };
+  }
+  if (ref.face) {
+    const face = bodyOf(bodies, ref.face.b).shape.faces[ref.face.f];
+    if (!face) throw new Error('Face reference lost (part changed)');
+    if (face.geomType !== 'CYLINDRE') throw new Error('Pick a cylindrical face');
+    const circles = face.edges.filter((e) => e.geomType === 'CIRCLE').map(circleOfEdge).filter(Boolean);
+    if (!circles.length) throw new Error('Could not find the axis of this face');
+    const [c1, c2] = circles;
+    const far = c2 && Math.hypot(...sub(c2.c, c1.c)) > EPS ? c2 : null;
+    return far ? { c: c1.c, d: norm(sub(far.c, c1.c)), r: c1.r, h: Math.hypot(...sub(far.c, c1.c)) } : { c: c1.c, d: c1.n, r: c1.r };
+  }
+  throw new Error('Pick a circle, a circular edge or a cylindrical face');
+}
+
+function helixWire(f, byId, frames, bodies) {
+  const ax = helixAxis(f, byId, frames, bodies);
+  let { c, d } = ax;
+  let height = f.fitHeight && ax.h ? ax.h : Number(f.height);
+  if (!(height > 0)) throw new Error('Height must be above zero');
+  if (f.flip) {
+    if (ax.h) c = add3(c, mul3(d, ax.h)); // a face helix flips to start at the other end
+    d = mul3(d, -1);
+  }
+  const pitch = f.mode === 'turns' ? height / Number(f.turns) : Number(f.pitch);
+  if (!(pitch > 0) || !isFinite(pitch)) throw new Error(f.mode === 'turns' ? 'Turns must be above zero' : 'Pitch must be above zero');
+  if (height / pitch > 500) throw new Error('More than 500 turns; use a larger pitch');
+  let wire = R.makeHelix(pitch, height, ax.r, c, d, !!f.leftHand);
+  // turn it so it starts at the start angle, measured from a fixed reference: world X for vertical
+  // axes, the horizontal direction otherwise (same rule as sketches on faces)
+  const ref = Math.abs(d[2]) > 0.999 ? [1, 0, 0] : norm(cross([0, 0, 1], d));
+  const s = wire.startPoint;
+  const v = sub([s.x, s.y, s.z], c);
+  const radial = norm(sub(v, mul3(d, dot(v, d))));
+  const have = Math.atan2(dot(cross(ref, radial), d), dot(ref, radial));
+  const want = ((Number(f.startAngle) || 0) * Math.PI) / 180;
+  const turn = ((want - have) * 180) / Math.PI;
+  if (Math.abs(turn) > 1e-9) wire = wire.rotate(turn, c, d);
+  return wire;
+}
+
+function circleOfEdge(edge) {
+  const p = [0, 0.33, 0.66].map((t) => { const v = edge.pointAt(t); return [v.x, v.y, v.z]; });
+  return circleCenter(...p);
+}
+
+// ---------- draft ----------
+/**
+ * Tapers faces by an angle. The fixed edge (neutral plane) is either a picked flat face or, by default,
+ * the bottom (or top) of the picked faces along the pull direction. The pull direction is found from the
+ * faces themselves: world Z, Y or X when the faces run along it, otherwise the line they all share.
+ * A positive angle leans faces inward going away from the fixed end (narrower, like a moulded part).
+ */
+function draftFaces(f, bodies) {
+  const angle = Number(f.angle);
+  if (!(Math.abs(angle) > 0) || Math.abs(angle) >= 89) throw new Error('Angle must be between 0 and 89 degrees');
+  if (!f.faces.length) throw new Error('Select faces to draft');
+  let fixed = null; // {p, n}: point on the neutral plane, pull direction away from it
+  if (f.neutral) {
+    const nf = bodyOf(bodies, f.neutral.b).shape.faces[f.neutral.f];
+    if (!nf) throw new Error('Fixed face reference lost (part changed)');
+    if (nf.geomType !== 'PLANE') throw new Error('The fixed face must be flat');
+    const c = nf.center, n = nf.normalAt(c);
+    fixed = { p: [c.x, c.y, c.z], n: [-n.x, -n.y, -n.z] }; // pull away from the face, into the part
+  }
+  const oc = R.getOC();
+  for (const [bid, idxs] of groupRefs(f.faces, 'f')) {
+    const body = bodyOf(bodies, bid);
+    const all = body.shape.faces;
+    const sel = idxs.map((i) => all[i]).filter(Boolean);
+    if (sel.length !== idxs.length) throw new Error('Face reference lost (part changed)');
+    if (sel.some((x) => !['PLANE', 'CYLINDRE', 'CONE'].includes(x.geomType))) throw new Error('Only flat, cylindrical or conical faces can be drafted');
+    let pull = fixed;
+    if (!pull) {
+      const dir = pullDirection(sel);
+      const along = sel.flatMap((x) => x.edges.flatMap((e) => [0, 0.25, 0.5, 0.75, 1].map((t) => { const v = e.pointAt(t); return dot([v.x, v.y, v.z], dir); })));
+      const lo = Math.min(...along), hi = Math.max(...along);
+      pull = f.fixedAt === 'top' ? { p: mul3(dir, hi), n: mul3(dir, -1) } : { p: mul3(dir, lo), n: dir };
+    }
+    const sign = f.outward ? -1 : 1;
+    const builder = new oc.BRepOffsetAPI_DraftAngle(body.shape.wrapped);
+    const gDir = new oc.gp_Dir(pull.n[0], pull.n[1], pull.n[2]);
+    const gPnt = new oc.gp_Pnt(pull.p[0], pull.p[1], pull.p[2]);
+    const pln = new oc.gp_Pln(gPnt, gDir);
+    try {
+      for (const face of sel) {
+        builder.Add(face.wrapped, gDir, (sign * angle * Math.PI) / 180, pln, true);
+        if (!builder.AddDone()) throw new Error('This face cannot be drafted in that direction; try picking the fixed face');
+      }
+      builder.Build();
+      if (!builder.IsDone()) throw new Error('The draft failed; try a smaller angle or other faces');
+      body.shape = R.cast(builder.Shape());
+    } finally {
+      builder.delete(); gDir.delete(); gPnt.delete(); pln.delete();
+    }
+  }
+}
+
+function faceDirections(face) {
+  if (face.geomType === 'PLANE') { const n = face.normalAt(face.center); return [[n.x, n.y, n.z]]; }
+  return [[0.2, 0.5], [0.45, 0.5], [0.7, 0.5]].map(([u, v]) => { const n = face.normalAt(face.pointOnSurface(u, v)); return [n.x, n.y, n.z]; });
+}
+function pullDirection(faces) {
+  const ns = faces.flatMap(faceDirections);
+  for (const cand of [[0, 0, 1], [0, 1, 0], [1, 0, 0]]) if (ns.every((n) => Math.abs(dot(n, cand)) < 0.2)) return cand;
+  let best = null, bestLen = 0.1;
+  for (let i = 0; i < ns.length; i++) for (let j = i + 1; j < ns.length; j++) {
+    const c = cross(ns[i], ns[j]), l = Math.hypot(...c);
+    if (l > bestLen) { best = c; bestLen = l; }
+  }
+  if (!best) throw new Error('Could not tell which way to draft; pick the fixed face');
+  best = norm(best);
+  if (!ns.every((n) => Math.abs(dot(n, best)) < 0.2)) throw new Error('These faces do not share a pull direction; pick the fixed face');
+  return best[2] < -EPS || (Math.abs(best[2]) < EPS && (best[1] < -EPS || (Math.abs(best[1]) < EPS && best[0] < 0))) ? mul3(best, -1) : best;
+}
+
+// ---------- split ----------
+/**
+ * Cuts parts in two with a plane, a Plane feature or a flat face (taken as its whole plane).
+ * Every separate solid becomes its own part. keep: 'both' (default), 'front' (the side the plane's
+ * normal points to) or 'back'. The first piece keeps the part's id so later features still find it.
+ */
+function splitParts(f, byId, bodies) {
+  if (!(f.targets || []).length) throw new Error('Select parts to split');
+  const t = f.tool || {};
+  if (!t.plane && !t.planeRef && !t.face) throw new Error('Select a plane or flat face to split with');
+  const fr = sketchPlane({ plane: t.plane, offset: 0, planeRef: t.planeRef, face: t.face }, byId, bodies);
+  for (const id of f.targets) {
+    const body = bodyOf(bodies, id);
+    const [[x0, y0, z0], [x1, y1, z1]] = body.shape.boundingBox.bounds;
+    const L = Math.hypot(x1 - x0, y1 - y0, z1 - z0) * 2 + 100;
+    const mid = [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2];
+    const o = sub(mid, mul3(fr.n, dot(sub(mid, fr.o), fr.n)));
+    const half = R.drawRectangle(2 * L, 2 * L).sketchOnPlane(new R.Plane(o, fr.x, fr.n)).extrude(L);
+    const front = f.keep === 'back' ? [] : solidsOf(body.shape.intersect(half.clone()));
+    const back = f.keep === 'front' ? [] : solidsOf(body.shape.cut(half));
+    const pieces = [...front, ...back];
+    if ((f.keep || 'both') === 'both' ? !front.length || !back.length : !pieces.length)
+      throw new Error((f.keep || 'both') === 'both' ? `The plane does not cut ${body.name}` : `Nothing of ${body.name} is on that side`);
+    const at = bodies.indexOf(body);
+    const parts = pieces.map((shape, k) => ({ id: k ? `${body.id}.${f.id}.${k}` : body.id, name: k ? `${body.name} (${k + 1})` : body.name, shape }));
+    bodies.splice(at, 1, ...parts);
+  }
+}
+function solidsOf(shape) {
+  let list = [];
+  try { list = shape.solids; } catch { list = []; }
+  return list.filter((s) => { try { return R.measureVolume(s) > 1e-6; } catch { return false; } });
 }
 
 function groupRefs(refs, k) {
@@ -332,6 +592,11 @@ export function meshBodies(bodies) {
   return bodies.map((b) => meshShape(b.shape, b.id, b.name));
 }
 
+/** Helixes and other curves: one Float32 line list each. */
+export function meshCurves(curves) {
+  return curves.map((c) => ({ id: c.id, name: c.name, lines: Float32Array.from(c.wire.meshEdges({ tolerance: 0.05, angularTolerance: 0.1 }).lines) }));
+}
+
 export function meshShape(shape, id, name) {
   const tolerance = meshTolerance(shape);
   const m = shape.mesh({ tolerance, angularTolerance: 0.25 });
@@ -343,6 +608,9 @@ export function meshShape(shape, id, name) {
     id, name,
     vertices: Float32Array.from(m.vertices), normals: Float32Array.from(m.normals), triangles: Uint32Array.from(m.triangles),
     faceGroups, edges,
+    // surface / curve type per face and edge, so the UI only offers valid picks (e.g. helix on a cylinder)
+    faceKinds: shape.faces.map((f) => f.geomType),
+    edgeKinds: shape.edges.map((e) => e.geomType),
     connectors: connectorsOf(shape),
   };
 }

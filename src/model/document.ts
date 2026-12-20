@@ -21,6 +21,8 @@ export interface SketchEntity {
   dr?: number;
   /** projected from model edges (Use, U): fixed in place */
   fixed?: boolean;
+  /** the model edge a projected entity came from; the kernel re-projects it when the model changes */
+  src?: { b: string; e: number };
   /** driving dimensions: line length, rect width/height, circle diameter */
   d?: number;
   dw?: number;
@@ -54,7 +56,13 @@ export type SketchConstraint =
   /** tangent: line to circle/arc, or circle/arc to circle/arc (inner = one inside the other) */
   | { id: string; t: 'tangent'; e: string; f: string; inner?: boolean }
   /** a and b mirror each other about line e */
-  | { id: string; t: 'symmetric'; a: PtRef; b: PtRef; e: string };
+  | { id: string; t: 'symmetric'; a: PtRef; b: PtRef; e: string }
+  /**
+   * Angle dimension between lines e and f, in degrees (0-180). The measured rays are se * dir(e) and
+   * sf * dir(f) (dir = p0 to p1), turning from e's ray to f's in direction s (+1 counter-clockwise).
+   * at: text position relative to where the lines cross.
+   */
+  | { id: string; t: 'angle'; e: string; f: string; v: number; se: 1 | -1; sf: 1 | -1; s: 1 | -1; at?: Vec2 };
 
 interface FeatureBase {
   id: string;

@@ -3,7 +3,7 @@
 // Framework-free. Runs inside worker.js, or directly in Node for tests (see scripts/kernel-test.mjs).
 import * as R from 'replicad';
 import { PLANES } from './planes.js';
-import { arcPoint, entityEnds, sampleEntity, splineBeziers } from './sketchGeom.js';
+import { arcPoint, entityEnds, fitEdge, sampleEntity, splineBeziers } from './sketchGeom.js';
 
 export { PLANES };
 
@@ -176,6 +176,30 @@ export function faceFrame(face) {
   return { o: r(o), x: r(x), y: r(y), n: r(n) };
 }
 
+/**
+ * Current geometry of a sketch's linked (Use / convert) entities: id -> {t, p | c, r | pts},
+ * or null for one whose model edge no longer exists. Undefined when the sketch has none.
+ */
+export function projectLinked(sk, frame, bodies) {
+  const linked = sk.ents.filter((e) => e.src);
+  if (!linked.length) return undefined;
+  const out = {};
+  for (const e of linked) {
+    const edge = bodies.find((b) => b.id === e.src.b)?.shape.edges[e.src.e];
+    if (!edge) { out[e.id] = null; continue; }
+    const lines = edge.meshEdges({ tolerance: 0.01, angularTolerance: 0.1 }).lines;
+    const pts = [];
+    for (let i = 0; i < lines.length; i += 6) {
+      for (const k of i === 0 ? [0, 3] : [3]) {
+        const w = [lines[i + k] - frame.o[0], lines[i + k + 1] - frame.o[1], lines[i + k + 2] - frame.o[2]];
+        pts.push([+dot(w, frame.x).toFixed(9), +dot(w, frame.y).toFixed(9)]);
+      }
+    }
+    out[e.id] = fitEdge(pts);
+  }
+  return out;
+}
+
 const toPlane = (fr) => new R.Plane(fr.o, fr.x, fr.n);
 
 // ---------- feature replay ----------
@@ -192,8 +216,16 @@ export function rebuild(features, { upTo = features.length } = {}) {
       if (f.type === 'sketch') {
         const frame = sketchPlane(f, byId, bodies);
         frames[f.id] = frame;
-        sketchProfiles(f);
-        status[f.id] = { ok: true, frame };
+        // converted (U) edges follow the model: re-project them and build from the fresh geometry
+        const projected = projectLinked(f, frame, bodies);
+        let sk = f;
+        if (projected) {
+          sk = { ...f, ents: f.ents.map((e) => (projected[e.id] ? { id: e.id, ...projected[e.id], fixed: true, src: e.src, ...(e.construction ? { construction: true } : {}) } : e)) };
+          byId[f.id] = sk;
+        }
+        sketchProfiles(sk);
+        const lost = f.ents.filter((e) => e.src && projected?.[e.id] === null).map((e) => e.id);
+        status[f.id] = { ok: true, frame, ...(projected ? { projected } : {}), ...(lost.length ? { warning: 'A converted edge is missing from the model; it keeps its last shape.' } : {}) };
         continue;
       }
       if (f.type === 'plane') {

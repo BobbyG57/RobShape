@@ -23,6 +23,7 @@ import { buildPartObject, faceGeometry, faceOfTriangle } from '../viewer/meshObj
 import { DialogFrame, NumberField, Segmented, Toolbar, type ToolDef } from '../ui/Toolbar';
 import { Sketcher, entityLine, SKETCH_COLORS, type SketchStatus, type SketchTool } from './sketcher';
 import { FeatureList } from './FeatureList';
+import { applyProjections } from './linked';
 import { PLANE_LABEL, frameKey, frameMatrix, frameViewDir, isPlanarFace, planeMatrix, sketchFrameOf, sketchPlaneLabel } from './geometry';
 
 export const FEATURE_LABEL: Record<FeatureType, string> = {
@@ -67,10 +68,12 @@ interface Props {
   toolbarEl: HTMLElement | null;
   panelEl: HTMLElement | null;
   commit: (fn: (ps: PartStudio) => PartStudio) => void;
+  /** change the studio without an undo step (derived updates, such as converted edges following the model) */
+  sync: (fn: (ps: PartStudio) => PartStudio) => void;
   onHint: (text: string) => void;
 }
 
-export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHint }: Props) {
+export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync, onHint }: Props) {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [result, setResult] = useState<RebuildResult | null>(null);
   const [building, setBuilding] = useState(true);
@@ -147,6 +150,13 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, onHin
       clearTimeout(t);
     };
   }, [ps.id, build]);
+
+  // converted (U) edges follow model changes: write re-projected geometry back into their sketches
+  useEffect(() => {
+    if (!result || editing) return;
+    const next = applyProjections(ps.features, result.status);
+    if (next) sync((p) => (p.features === ps.features ? { ...p, features: next } : p));
+  }, [result, editing, ps.features, sync]);
 
   // ---------- bodies in the viewport ----------
   const objects = useMemo(

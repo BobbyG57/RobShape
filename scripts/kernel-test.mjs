@@ -58,6 +58,23 @@ check(meshes.every((m, i) => m.faceGroups.map((g) => g.faceId).join() === bodies
   check(sf && sf.y[2] > 0.99 && Math.abs(sf.o[1] + 25) < 1e-6, 'side face sketch is upright: ' + JSON.stringify(sf));
 }
 
+// arcs and splines chain into profiles: a D shape (line + arc, traversed in either order) and a spline lid
+{
+  const D = { id: 'skd', type: 'sketch', name: 'D', plane: 'XY', offset: 0, ents: [
+    { id: 'l', t: 'line', p: [[10, -10], [10, 10]] },
+    { id: 'a', t: 'arc', c: [10, 0], p: [[10, 10], [10, -10]] }] }; // CCW from top to bottom through x = 0
+  const S = { id: 'sks', type: 'sketch', name: 'S', plane: 'XY', offset: 0, ents: [
+    { id: 'b', t: 'line', p: [[40, 0], [60, 0]] },
+    { id: 's', t: 'spline', pts: [[60, 0], [58, 8], [50, 12], [42, 8], [40, 0]] }] };
+  const r = rebuild([D, { id: 'exd', type: 'extrude', name: 'E', sketch: 'skd', depth: 5, op: 'new' }, S, { id: 'exs', type: 'extrude', name: 'E2', sketch: 'sks', depth: 5, op: 'new' }]);
+  check(r.status.exd.ok && r.status.exs.ok, 'arc and spline profiles extrude: ' + JSON.stringify([r.status.exd.error, r.status.exs.error]));
+  const bb = r.bodies[0]?.shape.boundingBox.bounds;
+  check(bb && Math.abs(bb[0][0]) < 1e-3 && Math.abs(bb[1][0] - 10) < 1e-3, 'D shape spans x 0..10: ' + JSON.stringify(bb));
+  const vol = (sh) => R.measureVolume(sh);
+  check(Math.abs(vol(r.bodies[0].shape) - Math.PI * 100 / 2 * 5) < 0.5, 'D volume is a half disc');
+  check(r.bodies.length === 2 && vol(r.bodies[1].shape) > 300, 'spline lid volume ' + (r.bodies[1] && vol(r.bodies[1].shape)));
+}
+
 const b2 = rebuild([...features, { id: 'bo', type: 'boolean', name: 'Boolean 1', op: 'union', targets: ['ex1'], tools: ['ex3'] }]);
 check(b2.status.bo.ok && b2.bodies.length === 1, 'boolean union merges two parts');
 

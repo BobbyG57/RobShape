@@ -9,12 +9,18 @@ export type Vec2 = [number, number];
 
 export interface SketchEntity {
   id: string;
-  t: 'line' | 'rect' | 'circle';
-  /** line: [start, end]; rect: two opposite corners */
+  t: 'line' | 'rect' | 'circle' | 'arc' | 'spline';
+  /** line: [start, end]; arc: [start, end] counter-clockwise around c; rect (legacy): two opposite corners */
   p?: [Vec2, Vec2];
-  /** circle centre and radius */
+  /** circle / arc centre; circle radius (an arc's radius is |start - c|) */
   c?: Vec2;
   r?: number;
+  /** spline: points it passes through */
+  pts?: Vec2[];
+  /** arc radius dimension */
+  dr?: number;
+  /** projected from model edges (Use, U): fixed in place */
+  fixed?: boolean;
   /** driving dimensions: line length, rect width/height, circle diameter */
   d?: number;
   dw?: number;
@@ -28,8 +34,11 @@ export interface SketchEntity {
   construction?: boolean;
 }
 
-/** A sketch point: a line end (p0/p1) or a circle centre (c). The sketch origin is {e: 'origin', k: 'c'}. */
-export interface PtRef { e: string; k: 'p0' | 'p1' | 'c' }
+/**
+ * A sketch point: a line or arc end (p0/p1), a circle or arc centre (c), or a spline point (s0, s1, ...).
+ * The sketch origin is {e: 'origin', k: 'c'}.
+ */
+export interface PtRef { e: string; k: string }
 
 /**
  * Sketch constraints. Most come from inference while drawing (Onshape-style soft snapping);
@@ -39,7 +48,13 @@ export type SketchConstraint =
   | { id: string; t: 'h' | 'v'; e: string }
   | { id: string; t: 'coincident'; a: PtRef; b: PtRef }
   | { id: string; t: 'midpoint'; a: PtRef; e: string }
-  | { id: string; t: 'onCurve'; a: PtRef; e: string };
+  | { id: string; t: 'onCurve'; a: PtRef; e: string }
+  /** equal length (lines) or radius (circles, arcs) */
+  | { id: string; t: 'equal'; e: string; f: string }
+  /** tangent: line to circle/arc, or circle/arc to circle/arc (inner = one inside the other) */
+  | { id: string; t: 'tangent'; e: string; f: string; inner?: boolean }
+  /** a and b mirror each other about line e */
+  | { id: string; t: 'symmetric'; a: PtRef; b: PtRef; e: string };
 
 interface FeatureBase {
   id: string;

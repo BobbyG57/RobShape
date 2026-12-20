@@ -13,19 +13,37 @@ export function point(ents: SketchEntity[], r: PtRef, origin: Vec2 = [0, 0]): Ve
   if (r.e === 'origin') return origin;
   const e = ents.find((x) => x.id === r.e);
   if (!e) return null;
-  if (e.t === 'line') return r.k === 'p0' ? e.p![0] : r.k === 'p1' ? e.p![1] : null;
+  if (e.t === 'line' || e.t === 'arc') {
+    if (r.k === 'p0') return e.p![0];
+    if (r.k === 'p1') return e.p![1];
+    if (r.k === 'c' && e.t === 'arc') return e.c!;
+    return null;
+  }
   if (e.t === 'circle') return r.k === 'c' ? e.c! : null;
+  if (e.t === 'spline' && r.k[0] === 's') return e.pts![+r.k.slice(1)] ?? null;
   return null;
 }
 
-/** Drop constraints whose entities no longer exist. */
+/** Every point reference of an entity. */
+export function entityRefs(e: SketchEntity): PtRef[] {
+  if (e.t === 'line') return [{ e: e.id, k: 'p0' }, { e: e.id, k: 'p1' }];
+  if (e.t === 'arc') return [{ e: e.id, k: 'p0' }, { e: e.id, k: 'p1' }, { e: e.id, k: 'c' }];
+  if (e.t === 'circle') return [{ e: e.id, k: 'c' }];
+  if (e.t === 'spline') return e.pts!.map((_, i) => ({ e: e.id, k: 's' + i }));
+  return [];
+}
+
+/** Drop constraints whose entities or points no longer exist. */
 export function pruneConstraints(ents: SketchEntity[], cons: SketchConstraint[]) {
   const ids = new Set(['origin', ...ents.map((e) => e.id)]);
   const has = (r: PtRef) => ids.has(r.e) && !!point(ents, r);
   return cons.filter((c) => {
-    if (c.t === 'h' || c.t === 'v') return ents.some((e) => e.id === c.e && e.t === 'line');
-    if (c.t === 'coincident') return has(c.a) && has(c.b);
-    return has((c as { a: PtRef }).a) && ids.has(c.e);
+    const x = c as { a?: PtRef; b?: PtRef; e?: string; f?: string };
+    if (x.a && !has(x.a)) return false;
+    if (x.b && !has(x.b)) return false;
+    if (x.e && !ids.has(x.e)) return false;
+    if (x.f && !ids.has(x.f)) return false;
+    return true;
   });
 }
 
@@ -41,122 +59,192 @@ export function coincidentGroup(cons: SketchConstraint[], r: PtRef): PtRef[] {
   return out;
 }
 
-/**
- * Move geometry so the constraints and driving dimensions hold. `pinned` are ref keys that must not move.
- * Returns true when it converged.
- */
-export function solve(ents: SketchEntity[], cons: SketchConstraint[], pinned: Set<string> = new Set(), iterations = 400): boolean {
+interface Var { e: SketchEntity; get: () => number; set: (v: number) => void }
+
+/** Solver variables: point coordinates and circle radii, minus fixed (projected) entities and pinned keys. */
+function variables(ents: SketchEntity[], pinned: Set<string> = new Set()): Var[] {
+  const out: Var[] = [];
+  const pt = (e: SketchEntity, key: string, p: Vec2) => {
+    if (pinned.has(e.id + ':' + key)) return;
+    out.push({ e, get: () => p[0], set: (v) => { p[0] = v; } }, { e, get: () => p[1], set: (v) => { p[1] = v; } });
+  };
+  for (const e of ents) {
+    if (e.fixed) continue;
+    if (e.t === 'line' || e.t === 'arc') { pt(e, 'p0', e.p![0]); pt(e, 'p1', e.p![1]); }
+    if (e.t === 'arc' || e.t === 'circle') pt(e, 'c', e.c!);
+    if (e.t === 'circle' && !pinned.has(e.id + ':r')) out.push({ e, get: () => e.r!, set: (v) => { e.r = v; } });
+    if (e.t === 'spline') e.pts!.forEach((p, i) => pt(e, 's' + i, p));
+  }
+  return out;
+}
+
+const hyp = (a: Vec2, b: Vec2) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+
+/** Residuals of every constraint and driving dimension: all zero when the sketch is satisfied. */
+function residualFn(ents: SketchEntity[], cons: SketchConstraint[]) {
   const origin: Vec2 = [0, 0];
   const byId = new Map(ents.map((e) => [e.id, e]));
-  const w = (r: PtRef) => (r.e === 'origin' || pinned.has(refKey(r)) ? 0 : 1);
   const P = (r: PtRef) => point(ents, r, origin);
-  const lineRefs = (id: string): [PtRef, PtRef] => [{ e: id, k: 'p0' }, { e: id, k: 'p1' }];
-  for (const e of ents) if (e.t === 'circle' && e.dd! > 0) e.r = e.dd! / 2;
-
-  let moved = 0;
-  const shift = (p: Vec2, dx: number, dy: number) => {
-    p[0] += dx;
-    p[1] += dy;
-    moved = Math.max(moved, Math.abs(dx), Math.abs(dy));
+  const radius = (e: SketchEntity) => (e.t === 'arc' ? hyp(e.c!, e.p![0]) : e.r!);
+  const round = (e?: SketchEntity) => e && (e.t === 'circle' || e.t === 'arc');
+  /** signed distance from p to the infinite line through l */
+  const lineDist = (l: SketchEntity, p: Vec2) => {
+    const [a, b] = l.p!, L = hyp(a, b) || 1e-12;
+    return ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / L;
   };
-  for (let it = 0; it < iterations; it++) {
-    moved = 0;
+  return (): number[] => {
+    const out: number[] = [];
     for (const c of cons) {
-      if (c.t === 'coincident') {
-        const a = P(c.a), b = P(c.b);
-        if (!a || !b) continue;
-        const wa = w(c.a), wb = w(c.b), s = wa + wb;
-        if (!s) continue;
-        const dx = b[0] - a[0], dy = b[1] - a[1];
-        shift(a, (dx * wa) / s, (dy * wa) / s);
-        shift(b, (-dx * wb) / s, (-dy * wb) / s);
-      } else if (c.t === 'h' || c.t === 'v') {
-        const [ra, rb] = lineRefs(c.e);
-        const a = P(ra), b = P(rb);
-        if (!a || !b) continue;
-        const wa = w(ra), wb = w(rb), s = wa + wb;
-        if (!s) continue;
-        const i = c.t === 'h' ? 1 : 0, d = b[i] - a[i];
-        const da = (d * wa) / s, db = (-d * wb) / s;
-        if (i) { shift(a, 0, da); shift(b, 0, db); } else { shift(a, da, 0); shift(b, db, 0); }
-      } else if (c.t === 'midpoint') {
-        const [ra, rb] = lineRefs(c.e);
-        const p = P(c.a), a = P(ra), b = P(rb);
-        if (!p || !a || !b) continue;
-        const wp = w(c.a), wa = w(ra), wb = w(rb), s = wp + (wa + wb) / 4;
-        if (!s) continue;
-        const gx = p[0] - (a[0] + b[0]) / 2, gy = p[1] - (a[1] + b[1]) / 2;
-        const lx = gx / s, ly = gy / s;
-        shift(p, -wp * lx, -wp * ly);
-        shift(a, (wa * lx) / 2, (wa * ly) / 2);
-        shift(b, (wb * lx) / 2, (wb * ly) / 2);
-      } else if (c.t === 'onCurve') {
-        const p = P(c.a), e = byId.get(c.e);
-        if (!p || !e) continue;
-        const wp = w(c.a);
-        if (e.t === 'line') {
-          const [ra, rb] = lineRefs(e.id);
-          const a = e.p![0], b = e.p![1];
-          const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy);
-          if (L < 1e-9) continue;
-          const nx = -dy / L, ny = dx / L, g = (p[0] - a[0]) * nx + (p[1] - a[1]) * ny; // signed distance
-          const wa = w(ra), wb = w(rb), s = wp + (wa + wb) / 2;
-          if (!s) continue;
-          const l = g / s;
-          shift(p, -wp * l * nx, -wp * l * ny);
-          shift(a, (wa * l * nx) / 2, (wa * l * ny) / 2);
-          shift(b, (wb * l * nx) / 2, (wb * l * ny) / 2);
-        } else if (e.t === 'circle') {
-          const rc: PtRef = { e: e.id, k: 'c' }, cc = e.c!;
-          const dx = p[0] - cc[0], dy = p[1] - cc[1], d = Math.hypot(dx, dy);
-          if (d < 1e-9) continue;
-          const g = d - e.r!, ux = dx / d, uy = dy / d;
-          const wc = w(rc), wr = e.dd! > 0 || pinned.has(e.id + ':r') ? 0 : 1, s = wp + wc + wr;
-          if (!s) continue;
-          const l = g / s;
-          shift(p, -wp * l * ux, -wp * l * uy);
-          shift(cc, wc * l * ux, wc * l * uy);
-          if (wr) { e.r! += wr * l; moved = Math.max(moved, Math.abs(l)); }
+      switch (c.t) {
+        case 'coincident': {
+          const a = P(c.a), b = P(c.b);
+          if (a && b) out.push(a[0] - b[0], a[1] - b[1]);
+          break;
+        }
+        case 'h':
+        case 'v': {
+          const l = byId.get(c.e);
+          if (l?.t === 'line') out.push(c.t === 'h' ? l.p![1][1] - l.p![0][1] : l.p![1][0] - l.p![0][0]);
+          break;
+        }
+        case 'midpoint': {
+          const p = P(c.a), l = byId.get(c.e);
+          if (p && l?.t === 'line') out.push(p[0] - (l.p![0][0] + l.p![1][0]) / 2, p[1] - (l.p![0][1] + l.p![1][1]) / 2);
+          break;
+        }
+        case 'onCurve': {
+          const p = P(c.a), e = byId.get(c.e);
+          if (!p || !e) break;
+          if (e.t === 'line') out.push(lineDist(e, p));
+          else if (round(e)) out.push(hyp(e.c!, p) - radius(e));
+          break;
+        }
+        case 'equal': {
+          const e = byId.get(c.e), f = byId.get(c.f);
+          if (!e || !f) break;
+          if (e.t === 'line' && f.t === 'line') out.push(hyp(e.p![0], e.p![1]) - hyp(f.p![0], f.p![1]));
+          else if (round(e) && round(f)) out.push(radius(e) - radius(f));
+          break;
+        }
+        case 'tangent': {
+          let e = byId.get(c.e), f = byId.get(c.f);
+          if (!e || !f) break;
+          if (f.t === 'line') [e, f] = [f, e];
+          if (e.t === 'line' && round(f)) out.push(Math.abs(lineDist(e, f.c!)) - radius(f));
+          else if (round(e) && round(f)) {
+            const d = hyp(e.c!, f.c!);
+            out.push(c.inner ? d - Math.abs(radius(e) - radius(f)) : d - radius(e) - radius(f));
+          }
+          break;
+        }
+        case 'symmetric': {
+          const a = P(c.a), b = P(c.b), l = byId.get(c.e);
+          if (!a || !b || l?.t !== 'line') break;
+          const [p, q] = l.p!, L = hyp(p, q) || 1e-12, ux = (q[0] - p[0]) / L, uy = (q[1] - p[1]) / L;
+          out.push(lineDist(l, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]), (b[0] - a[0]) * ux + (b[1] - a[1]) * uy);
+          break;
         }
       }
     }
-    // driving line dimensions: true length, or horizontal / vertical extent
     for (const e of ents) {
-      if (e.t !== 'line' || !(e.d! > 0)) continue;
-      const [ra, rb] = lineRefs(e.id);
-      const a = e.p![0], b = e.p![1];
-      const wa = w(ra), wb = w(rb), s = wa + wb;
-      if (!s) continue;
-      const dx = b[0] - a[0], dy = b[1] - a[1];
-      if (e.dMode === 'h' || e.dMode === 'v') {
-        const i = e.dMode === 'h' ? 0 : 1, cur = i ? dy : dx;
-        const g = cur - (cur < 0 ? -1 : 1) * e.d!;
-        const da = (g * wa) / s, db = (-g * wb) / s;
-        if (i) { shift(a, 0, da); shift(b, 0, db); } else { shift(a, da, 0); shift(b, db, 0); }
-        continue;
+      if (e.t === 'arc') out.push(hyp(e.c!, e.p![1]) - hyp(e.c!, e.p![0])); // both ends on the arc's circle
+      if (e.t === 'line' && e.d! > 0) {
+        const [a, b] = e.p!;
+        out.push((e.dMode === 'h' ? Math.abs(b[0] - a[0]) : e.dMode === 'v' ? Math.abs(b[1] - a[1]) : hyp(a, b)) - e.d!);
       }
-      const L = Math.hypot(dx, dy) || 1e-9;
-      const g = L - e.d!, ux = dx / L, uy = dy / L;
-      shift(a, (ux * g * wa) / s, (uy * g * wa) / s);
-      shift(b, (-ux * g * wb) / s, (-uy * g * wb) / s);
+      if (e.t === 'circle' && e.dd! > 0) out.push(e.r! - e.dd! / 2);
+      if (e.t === 'arc' && e.dr! > 0) out.push(hyp(e.c!, e.p![0]) - e.dr!);
     }
-    if (moved < 1e-10) break;
+    return out;
+  };
+}
+
+function jacobian(vars: Var[], res: () => number[], f0: number[]) {
+  const J: number[][] = f0.map(() => new Array(vars.length).fill(0));
+  vars.forEach((v, j) => {
+    const x = v.get(), h = 1e-7 * (1 + Math.abs(x));
+    v.set(x + h);
+    const f1 = res();
+    v.set(x);
+    for (let i = 0; i < f0.length; i++) J[i][j] = (f1[i] - f0[i]) / h;
+  });
+  return J;
+}
+
+/** Solve A y = b (A square, small) by Gaussian elimination with partial pivoting. */
+function linsolve(A: number[][], b: number[]) {
+  const n = b.length;
+  const M = A.map((r, i) => [...r, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let i = c + 1; i < n; i++) if (Math.abs(M[i][c]) > Math.abs(M[p][c])) p = i;
+    [M[c], M[p]] = [M[p], M[c]];
+    const d = M[c][c];
+    if (Math.abs(d) < 1e-18) continue;
+    for (let i = c + 1; i < n; i++) {
+      const f = M[i][c] / d;
+      if (f) for (let k = c; k <= n; k++) M[i][k] -= f * M[c][k];
+    }
+  }
+  const y = new Array(n).fill(0);
+  for (let i = n - 1; i >= 0; i--) {
+    let s = M[i][n];
+    for (let k = i + 1; k < n; k++) s -= M[i][k] * y[k];
+    y[i] = Math.abs(M[i][i]) < 1e-18 ? 0 : s / M[i][i];
+  }
+  return y;
+}
+
+/**
+ * Move geometry so the constraints and driving dimensions hold, moving as little as possible
+ * (damped Gauss-Newton, minimum-norm steps). `pinned` are keys ("id:p0", "id:c", "id:r") that must not move.
+ * Returns true when it converged.
+ */
+export function solve(ents: SketchEntity[], cons: SketchConstraint[], pinned: Set<string> = new Set(), iterations = 40): boolean {
+  for (const e of ents) if (e.t === 'circle' && e.dd! > 0) e.r = e.dd! / 2;
+  const vars = variables(ents, pinned);
+  const res = residualFn(ents, cons);
+  const norm = (f: number[]) => f.reduce((s, v) => s + v * v, 0);
+  let f = res();
+  for (let it = 0; it < iterations && vars.length && f.length; it++) {
+    const err = norm(f);
+    if (err < 1e-20) break;
+    const J = jacobian(vars, res, f);
+    const m = f.length;
+    const A: number[][] = Array.from({ length: m }, (_, i) => Array.from({ length: m }, (_, k) => {
+      let s = 0;
+      for (let j = 0; j < vars.length; j++) s += J[i][j] * J[k][j];
+      return s;
+    }));
+    const tr = A.reduce((s, r, i) => s + r[i], 0) / m;
+    for (let i = 0; i < m; i++) A[i][i] += 1e-9 * tr + 1e-14;
+    const y = linsolve(A, f);
+    const dx = vars.map((_, j) => -J.reduce((s, row, i) => s + row[j] * y[i], 0));
+    const x0 = vars.map((v) => v.get());
+    let k = 1, accepted = false;
+    for (let tries = 0; tries < 8; tries++, k /= 2) {
+      vars.forEach((v, j) => v.set(x0[j] + k * dx[j]));
+      const f2 = res();
+      if (norm(f2) < err) { f = f2; accepted = true; break; }
+    }
+    if (!accepted) { vars.forEach((v, j) => v.set(x0[j])); break; }
   }
   // make coincident points exactly equal, so profiles chain cleanly in the kernel
+  const P = (r: PtRef) => point(ents, r);
+  const still = (r: PtRef) => r.e === 'origin' || pinned.has(refKey(r)) || !!ents.find((e) => e.id === r.e)?.fixed;
   for (const c of cons) {
     if (c.t !== 'coincident') continue;
     const a = P(c.a), b = P(c.b);
     if (!a || !b) continue;
-    if (w(c.b) === 0 && w(c.a) !== 0) { a[0] = b[0]; a[1] = b[1]; } else { b[0] = a[0]; b[1] = a[1]; }
+    if (still(c.b) && !still(c.a)) { a[0] = b[0]; a[1] = b[1]; } else { b[0] = a[0]; b[1] = a[1]; }
   }
   for (const e of ents) {
-    for (const p of e.t === 'line' ? e.p! : e.t === 'circle' ? [e.c!] : []) {
-      p[0] = +p[0].toFixed(9);
-      p[1] = +p[1].toFixed(9);
-    }
+    const pts = e.t === 'line' ? e.p! : e.t === 'arc' ? [...e.p!, e.c!] : e.t === 'circle' ? [e.c!] : e.t === 'spline' ? e.pts! : [];
+    for (const p of pts) { p[0] = +p[0].toFixed(9); p[1] = +p[1].toFixed(9); }
     if (e.t === 'circle') e.r = Math.abs(+e.r!.toFixed(9));
   }
-  return moved < 1e-6;
+  const left = res();
+  return left.every((v) => Math.abs(v) < 1e-6);
 }
 
 /**
@@ -206,84 +294,24 @@ export function rectLines(a: Vec2, b: Vec2, uid: () => string, construction?: bo
 }
 
 /**
- * How constrained a sketch is. Builds the Jacobian of every constraint and driving dimension
- * (numerically) over all point coordinates and circle radii, then reads its null space:
+ * How constrained a sketch is: the null space of the constraint Jacobian over all free variables.
  * `dof` is how many independent ways the sketch can still move, and `free` holds the ids of entities
  * that some of that motion moves. An entity not in `free` is fully defined (Onshape draws it black).
  */
 export function analyzeDof(ents: SketchEntity[], cons: SketchConstraint[]): { dof: number; free: Set<string> } {
-  // variables
-  const vars: { e: SketchEntity; get: () => number; set: (v: number) => void }[] = [];
-  const index = new Map<string, number>(); // "id:k" -> first var index
-  for (const e of ents) {
-    if (e.t === 'line') {
-      (['p0', 'p1'] as const).forEach((k, i) => {
-        index.set(e.id + ':' + k, vars.length);
-        for (const j of [0, 1]) vars.push({ e, get: () => e.p![i][j], set: (v) => { e.p![i][j] = v; } });
-      });
-    } else if (e.t === 'circle') {
-      index.set(e.id + ':c', vars.length);
-      for (const j of [0, 1]) vars.push({ e, get: () => e.c![j], set: (v) => { e.c![j] = v; } });
-      index.set(e.id + ':r', vars.length);
-      vars.push({ e, get: () => e.r!, set: (v) => { e.r = v; } });
-    }
-  }
+  const vars = variables(ents);
   const n = vars.length;
   if (!n) return { dof: 0, free: new Set() };
-  const byId = new Map(ents.map((e) => [e.id, e]));
-  const P = (r: PtRef): Vec2 | null => point(ents, r, [0, 0]);
-
-  const residuals = (): number[] => {
-    const out: number[] = [];
-    for (const c of cons) {
-      if (c.t === 'coincident') {
-        const a = P(c.a), b = P(c.b);
-        if (a && b) out.push(a[0] - b[0], a[1] - b[1]);
-      } else if (c.t === 'h' || c.t === 'v') {
-        const l = byId.get(c.e);
-        if (l?.t === 'line') out.push(c.t === 'h' ? l.p![1][1] - l.p![0][1] : l.p![1][0] - l.p![0][0]);
-      } else if (c.t === 'midpoint') {
-        const p = P(c.a), l = byId.get(c.e);
-        if (p && l?.t === 'line') out.push(p[0] - (l.p![0][0] + l.p![1][0]) / 2, p[1] - (l.p![0][1] + l.p![1][1]) / 2);
-      } else if (c.t === 'onCurve') {
-        const p = P(c.a), e = byId.get(c.e);
-        if (!p || !e) continue;
-        if (e.t === 'line') {
-          const [a, b] = e.p!, dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1;
-          out.push((dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / L);
-        } else if (e.t === 'circle') out.push(Math.hypot(p[0] - e.c![0], p[1] - e.c![1]) - e.r!);
-      }
-    }
-    for (const e of ents) {
-      if (e.t === 'line' && e.d! > 0) {
-        const [a, b] = e.p!;
-        out.push(e.dMode === 'h' ? Math.abs(b[0] - a[0]) : e.dMode === 'v' ? Math.abs(b[1] - a[1]) : Math.hypot(b[0] - a[0], b[1] - a[1]));
-      }
-      if (e.t === 'circle' && e.dd! > 0) out.push(e.r!);
-    }
-    return out;
-  };
-
-  // numeric Jacobian, rows = equations
-  const h = 1e-6;
-  const f0 = residuals();
+  const res = residualFn(ents, cons);
+  const f0 = res();
   const m = f0.length;
-  const J: number[][] = Array.from({ length: m }, () => new Array(n).fill(0));
-  for (let j = 0; j < n; j++) {
-    const v = vars[j], x = v.get();
-    v.set(x + h);
-    const f1 = residuals();
-    v.set(x);
-    for (let i = 0; i < m; i++) J[i][j] = (f1[i] - f0[i]) / h;
-  }
-
-  // reduced row echelon form with partial pivoting
+  const J = jacobian(vars, res, f0);
   const pivots: number[] = [];
   let row = 0;
   for (let col = 0; col < n && row < m; col++) {
     let best = row;
     for (let i = row + 1; i < m; i++) if (Math.abs(J[i][col]) > Math.abs(J[best][col])) best = i;
-    if (Math.abs(J[best][col]) < 1e-7) continue;
+    if (Math.abs(J[best][col]) < 1e-6) continue;
     [J[row], J[best]] = [J[best], J[row]];
     const pv = J[row][col];
     for (let k = col; k < n; k++) J[row][k] /= pv;
@@ -299,9 +327,8 @@ export function analyzeDof(ents: SketchEntity[], cons: SketchConstraint[]): { do
   const free = new Set<string>();
   for (let fc = 0; fc < n; fc++) {
     if (isPivot.has(fc)) continue;
-    // null-space vector for this free column: x[fc] = 1, x[pivot_i] = -J[i][fc]
     free.add(vars[fc].e.id);
-    pivots.forEach((pc, i) => { if (Math.abs(J[i][fc]) > 1e-7) free.add(vars[pc].e.id); });
+    pivots.forEach((pc, i) => { if (Math.abs(J[i][fc]) > 1e-6) free.add(vars[pc].e.id); });
   }
   return { dof: n - pivots.length, free };
 }

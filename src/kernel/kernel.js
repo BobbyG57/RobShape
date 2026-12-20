@@ -647,19 +647,73 @@ export function meshShape(shape, id, name) {
   };
 }
 
-// Mate-connector candidates: part origin, planar face centres (Z = outward normal),
-// circular edge centres (Z = circle axis). `face` is the face index a connector sits on, when known.
+// Mate-connector candidates, like Onshape's implicit mate connectors.
+//   origin            part origin
+//   f<i>              planar face centre (Z = outward normal) or cylinder axis centre (Z = axis)
+//   f<i>e<j>          centre of circular edge j, seen from face i (Z = face normal, or the cylinder axis)
+//   f<i>m<j>          midpoint of straight edge j on planar face i (Z = face normal)
+//   f<i>p<j>s / ...e  corner points (edge j start / end) on planar face i (Z = face normal)
+//   e<j>              centre of circular edge j with no face (kept so older mates still resolve)
+// `face` tells the picker which face a connector belongs to, so hovering a face shows its own points.
+const MAX_FACES_FOR_POINTS = 2500; // skip corners and midpoints on very large imports
 function connectorsOf(shape) {
   const out = [{ id: 'origin', name: 'Part origin', origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0] }];
   try {
-    shape.faces.forEach((f, i) => {
-      if (f.geomType !== 'PLANE') return;
-      const c = f.center, n = f.normalAt(c);
-      const z = [n.x, n.y, n.z];
-      out.push({ id: 'f' + i, name: 'Face ' + i, origin: [c.x, c.y, c.z], z, x: perp(z), face: i });
+    const edgeHashes = shape.edges.map((e) => e.hashCode);
+    const faces = shape.faces;
+    const points = faces.length <= MAX_FACES_FOR_POINTS;
+    faces.forEach((f, i) => {
+      const type = f.geomType;
+      if (type !== 'PLANE' && type !== 'CYLINDRE') return;
+      const fEdges = f.edges.map((e) => ({ e, j: edgeHashes.indexOf(e.hashCode) })).filter((x) => x.j >= 0);
+      const circles = [];
+      for (const { e, j } of fEdges) {
+        if (e.geomType !== 'CIRCLE') continue;
+        const p0 = e.pointAt(0), p1 = e.pointAt(0.33), p2 = e.pointAt(0.66);
+        const cc = circleCenter([p0.x, p0.y, p0.z], [p1.x, p1.y, p1.z], [p2.x, p2.y, p2.z]);
+        if (cc) circles.push({ ...cc, j });
+      }
+      const seen = new Set();
+      const push = (c) => {
+        const k = c.origin.map((v) => v.toFixed(3)).join();
+        if (seen.has(k)) return;
+        seen.add(k);
+        out.push({ ...c, x: perp(c.z), face: i });
+      };
+      if (type === 'PLANE') {
+        const c = f.center, n = f.normalAt(c);
+        const z = [n.x, n.y, n.z];
+        push({ id: 'f' + i, name: `Face ${i} centre`, origin: [c.x, c.y, c.z], z });
+        for (const cc of circles) push({ id: `f${i}e${cc.j}`, name: `Face ${i}: circle centre Ø${(cc.r * 2).toFixed(2)}`, origin: cc.c, z, edge: cc.j });
+        if (!points) return;
+        for (const { e, j } of fEdges) {
+          if (e.geomType !== 'LINE') continue;
+          const a = e.startPoint, b = e.endPoint;
+          push({ id: `f${i}m${j}`, name: `Face ${i}: edge midpoint`, origin: [(a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2], z, edge: j });
+        }
+        for (const { e, j } of fEdges) {
+          if (e.geomType === 'CIRCLE' && distance(e.startPoint, e.endPoint) < 1e-6) continue; // full circle: no corner
+          push({ id: `f${i}p${j}s`, name: `Face ${i}: corner`, origin: vec(e.startPoint), z, edge: j });
+          push({ id: `f${i}p${j}e`, name: `Face ${i}: corner`, origin: vec(e.endPoint), z, edge: j });
+        }
+      } else if (circles.length) {
+        // cylinder: axis from its circular edges; centre point halfway between the end circles
+        const n = circles[0].n;
+        const ts = circles.map((c) => dot(c.c, n));
+        const lo = circles[ts.indexOf(Math.min(...ts))], hi = circles[ts.indexOf(Math.max(...ts))];
+        const mid = lo.c.map((v, k) => (v + hi.c[k]) / 2);
+        const dia = (circles[0].r * 2).toFixed(2);
+        push({ id: 'f' + i, name: `Cylinder Ø${dia}: axis centre`, origin: mid, z: n });
+        // end centres point out of the cylinder (like the face of a hole's rim), so face-to-face mates need no flip
+        for (const cc of circles) {
+          const out = sub(cc.c, mid), len = Math.hypot(...out);
+          push({ id: `f${i}e${cc.j}`, name: `Cylinder Ø${dia}: end centre`, origin: cc.c, z: len > 1e-6 ? norm(out) : n, edge: cc.j });
+        }
+      }
     });
+    // face-less circle centres, for mates saved before per-face connectors existed
     const seen = new Set();
-    shape.edges.forEach((e, i) => {
+    shape.edges.forEach((e, j) => {
       if (e.geomType !== 'CIRCLE') return;
       const p0 = e.pointAt(0), p1 = e.pointAt(0.33), p2 = e.pointAt(0.66);
       const cc = circleCenter([p0.x, p0.y, p0.z], [p1.x, p1.y, p1.z], [p2.x, p2.y, p2.z]);
@@ -667,11 +721,13 @@ function connectorsOf(shape) {
       const k = cc.c.map((v) => v.toFixed(3)).join();
       if (seen.has(k)) return;
       seen.add(k);
-      out.push({ id: 'e' + i, name: 'Circle ' + i + ' (r ' + cc.r.toFixed(2) + ')', origin: cc.c, z: cc.n, x: perp(cc.n), edge: i });
+      out.push({ id: 'e' + j, name: `Circle centre Ø${(cc.r * 2).toFixed(2)}`, origin: cc.c, z: cc.n, x: perp(cc.n), edge: j, legacy: true });
     });
   } catch { /* connectors are best effort */ }
   return out;
 }
+const vec = (p) => [p.x, p.y, p.z];
+const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 const sub = (a, b) => a.map((v, i) => v - b[i]);
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];

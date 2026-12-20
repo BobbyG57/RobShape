@@ -10,8 +10,12 @@ A stripped-down, Onshape-style CAD tool in the browser, with a blue palette. A d
   Split, Plane and Helix. Real B-rep geometry from
   OpenCascade (Replicad) in a Web Worker. Feature list with edit, suppress, delete and a rollback bar.
 - **Assembly**: Insert parts from any Part Studio, or **Import STEP** (toolbar, Insert dialog, or drop files on the
-  view; one part per solid, file layout kept). Fastened, Slider and Planar mates (Revolute is in the mate dialog),
-  Fix, Group, drag parts along their free motion.
+  view; one part per solid, file layout kept). The first part is fixed at the origin; later parts follow the pointer
+  until you click to drop them. Mates pick Onshape-style implicit mate connectors: hover a face to see its points
+  (face centre, hole and circle centres, corners, edge midpoints, cylinder axes) and click one; the first part moves
+  to the second. Fastened, Slider and Planar mates (Revolute is in the mate dialog) with Flip primary, Reorient and an
+  optional offset. **Mate connector** tool for named connectors with their own offset. Fix, Group, Hide / Isolate /
+  Show all, a right-click menu on parts, and dragging parts along their free motion.
 - Undo / redo (Ctrl+Z / Ctrl+Y), autosave in the browser (IndexedDB), download / open the document as JSON.
 
 Part features in short:
@@ -56,3 +60,5 @@ npm run test:kernel   # kernel smoke test in Node (rebuild, shell, boolean, swee
 
 Conventions: Z up, millimetres, Top = XY, Front = XZ, Right = YZ. Instance and group transforms are column-major 4×4 arrays (three.js order).
 Mates default to the two connectors' Z axes opposed (face against face); Flip aligns them. Closed mate loops are checked and flagged, not solved.
+Mate connector ids: `f<i>` face centre or cylinder axis, `f<i>e<j>` circle centre, `f<i>m<j>` edge midpoint, `f<i>p<j>s|e` corner
+(all in `connectorsOf()` in `kernel.js`); `mc:<id>` is an explicit Mate connector stored on the assembly.

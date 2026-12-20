@@ -51,6 +51,7 @@ export function FeatureList(p: Props) {
     if (!match(f.name)) return;
     const st = p.status[f.id];
     const err = st && !st.ok ? st.error : '';
+    const warn = st?.ok ? st.warning : '';
     const used = f.type === 'sketch' && p.ps.features.some((o) => (o.type === 'extrude' || o.type === 'revolve') && o.sketch === f.id);
     rows.push(
       <div
@@ -74,11 +75,12 @@ export function FeatureList(p: Props) {
           setDragOver(null);
           p.onRollback(i + 1);
         }}
-        title={err || `${f.name}: double-click to edit`}
+        title={err || warn || `${f.name}: double-click to edit`}
       >
         <span className="fl-icon">{icons[f.type]}</span>
         <span className="fl-name">{f.name}</span>
         {err && <span className="fl-err" aria-label="Error">!</span>}
+        {warn && <span className="fl-err warn" aria-label="Warning">!</span>}
         <span className="fl-actions">
           <button title="Edit" onClick={(e) => { e.stopPropagation(); p.onEdit(f.id); }}>{icons.edit}</button>
           {used && (

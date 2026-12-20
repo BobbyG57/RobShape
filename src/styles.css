@@ -181,6 +181,7 @@ input, select { font: inherit; color: inherit; }
 
 /* feature list extras */
 .fl-row.error .fl-name { color: var(--rs-danger); }
+.fl-err.warn { background: #e0a100; }
 .fl-err { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--rs-danger); color: white; font-size: 11px; font-weight: 700; }
 .fl-row .fl-sub { white-space: nowrap; }
 .fl-row:hover .fl-sub { display: none; }

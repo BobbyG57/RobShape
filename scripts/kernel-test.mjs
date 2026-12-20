@@ -75,6 +75,26 @@ check(meshes.every((m, i) => m.faceGroups.map((g) => g.faceId).join() === bodies
   check(r.bodies.length === 2 && vol(r.bodies[1].shape) > 300, 'spline lid volume ' + (r.bodies[1] && vol(r.bodies[1].shape)));
 }
 
+// converted (U) edges stay linked: they re-project from the model edge on every rebuild
+{
+  const box = (w) => [
+    { id: 'skb', type: 'sketch', name: 'B', plane: 'XY', offset: 0, ents: [{ id: 'r', t: 'rect', p: [[0, 0], [w, 10]] }] },
+    { id: 'exb', type: 'extrude', name: 'E', sketch: 'skb', depth: 5, op: 'new' },
+  ];
+  const first = rebuild(box(20));
+  const edges = first.bodies[0].shape.edges;
+  // the top edge along x at y = 10, z = 5, and the top edge along y at x = 20 (moves when the box widens)
+  const find = (fn) => edges.findIndex((e) => { const a = e.startPoint, b = e.endPoint; return fn([a.x, a.y, a.z], [b.x, b.y, b.z]); });
+  const iy = find((a, b) => Math.abs(a[2] - 5) < 1e-6 && Math.abs(b[2] - 5) < 1e-6 && Math.abs(a[0] - 20) < 1e-6 && Math.abs(b[0] - 20) < 1e-6);
+  check(iy >= 0, 'found the x = 20 top edge: ' + iy);
+  const sk = { id: 'sku', type: 'sketch', name: 'U', plane: 'XY', offset: 5, ents: [{ id: 'u', t: 'line', p: [[20, 0], [20, 10]], fixed: true, src: { b: 'exb', e: iy } }] };
+  const wide = rebuild([...box(30), sk]);
+  const g = wide.status.sku.projected?.u;
+  check(g && g.t === 'line' && g.p.every((p) => Math.abs(p[0] - 30) < 1e-6), 'linked edge follows the box to x = 30: ' + JSON.stringify(g));
+  const gone = rebuild([...box(20), { ...sk, ents: [{ ...sk.ents[0], src: { b: 'nope', e: 0 } }] }]);
+  check(gone.status.sku.ok && gone.status.sku.projected?.u === null && !!gone.status.sku.warning, 'missing edge keeps the sketch building, with a warning');
+}
+
 const b2 = rebuild([...features, { id: 'bo', type: 'boolean', name: 'Boolean 1', op: 'union', targets: ['ex1'], tools: ['ex3'] }]);
 check(b2.status.bo.ok && b2.bodies.length === 1, 'boolean union merges two parts');
 

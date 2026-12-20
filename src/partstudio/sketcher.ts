@@ -188,6 +188,8 @@ export class Sketcher {
   private live: HTMLDivElement;
   private inferEl: HTMLDivElement;
   private dimEditor: HTMLDivElement | null = null;
+  /** dimension tool: the first line picked, waiting for a second line (angle) or a placement click (length) */
+  private dimFirst: string | null = null;
   private frame = () => this.positionLabels();
 
   constructor(private viewer: Viewer, ents: SketchEntity[], cons: SketchConstraint[] | undefined, public plane: THREE.Matrix4, private cb: SketcherCallbacks) {
@@ -262,6 +264,7 @@ export class Sketcher {
     this.tool = t;
     if (t !== 'con') this.conKind = null;
     if (t !== 'mirror') this.mirrorAxis = null;
+    this.dimFirst = null;
     this.paintEdge(null);
     this.drawState = null;
     this.preview = null; this.previewPoly = null;
@@ -389,6 +392,7 @@ export class Sketcher {
     const k = e.key.toLowerCase();
     if (k === 'escape') {
       if (this.tool === 'spline' && this.drawState) { this.finishSpline(); this.hint(); }
+      else if (this.dimFirst) { this.dimFirst = null; this.hint(); this.render(); }
       else if (this.drawState) { this.drawState = null; this.preview = null; this.previewPoly = null; this.inference = null; this.live.hidden = true; this.inferEl.hidden = true; this.hint(); this.render(); }
       else if (this.tool !== 'select') this.setTool('select');
       else { this.selected.clear(); this.selPts.clear(); this.render(); this.status(); }
@@ -552,7 +556,17 @@ export class Sketcher {
     }
     if (this.tool === 'dim') {
       const e = this.pickEntity(raw);
-      if (e) this.openDimEditor(e, ev);
+      const first = this.dimFirst ? this.ents.find((x) => x.id === this.dimFirst) : undefined;
+      this.dimFirst = null;
+      if (first && e && e.t === 'line' && e.id !== first.id) {
+        // second line: angle between the two, measured in the corner the click is in
+        if (!this.addAngle(first, e, raw, ev)) this.cb.onHint('Those lines are parallel, so there is no angle to dimension.');
+      } else if (first && (!e || e.id === first.id)) this.openDimEditor(first, ev);
+      else if (e?.t === 'line') {
+        this.dimFirst = e.id;
+        this.cb.onHint('Click another line for an angle, or click this line again (or empty space) for its length.');
+      } else if (e) this.openDimEditor(e, ev);
+      this.render();
       return false;
     }
     if (this.tool === 'con') {
@@ -888,11 +902,11 @@ export class Sketcher {
       tarc: ds ? 'Click the end of the arc; keep clicking to chain tangent arcs, Esc to stop.' : 'Click the end of a line or arc to start a tangent arc.',
       spline: ds ? 'Click more points. Double-click or Esc to finish; ending on a point finishes too.' : 'Click the first point of the spline.',
       polygon: (ds ? 'Click a corner.' : 'Click the centre.') + ` ${this.sides} sides ([ and ] change it).`,
-      dim: 'Click a line, circle or arc to size it.',
+      dim: 'Click a line, circle or arc to size it. Click two lines for the angle between them.',
       trim: 'Click the piece of a line, arc or circle to cut away (back to where it crosses something).',
       fillet: 'Click a corner where two lines meet, then type the radius.',
       mirror: this.mirrorAxis ? 'Click what to mirror. Esc when done.' : 'Click the line to mirror about.',
-      use: 'Click edges of a part to bring them into the sketch (fixed in place).',
+      use: 'Click edges of a part to bring them into the sketch. They stay linked and follow when the part changes.',
       con: this.conKind ? con[this.conKind] : '',
     };
     this.cb.onHint(h[this.tool]);
@@ -943,7 +957,7 @@ export class Sketcher {
       // Onshape's rule: blue while an entity can still move, black once constraints and dimensions fix it
       const defined = !this.dof.free.has(e.id);
       const base = defined ? SKETCH_COLORS.defined : e.construction ? SKETCH_COLORS.construction : SKETCH_COLORS.sketch;
-      const sel = this.selected.has(e.id), hov = this.hover === e.id;
+      const sel = this.selected.has(e.id) || this.dimFirst === e.id, hov = this.hover === e.id;
       if (sel || hov) {
         // a soft wide halo under the line makes selection and preselection easy to see
         const halo = entityLine({ ...e, construction: undefined }, sel ? SKETCH_COLORS.select : SKETCH_COLORS.hover, false, sel ? 8 : 6);
@@ -1074,8 +1088,8 @@ export class Sketcher {
     const px = this.viewer.pixelSize();
     const lines: number[] = [];
     const tris: number[] = [];
-    for (const e of this.ents) {
-      const g = this.dimGeometry(e);
+    const geoms = [...this.ents.map((e) => this.dimGeometry(e)), ...this.cons.map((c) => (c.t === 'angle' ? this.angleGeometry(c) : null))];
+    for (const g of geoms) {
       if (!g) continue;
       for (const [p, q] of g.segs) lines.push(p[0], p[1], 0.02, q[0], q[1], 0.02);
       for (const { tip, dir } of g.arrows) {
@@ -1157,11 +1171,23 @@ export class Sketcher {
       this.layer.appendChild(b);
       this.labels.push({ el: b, at: g.text, dx: 0, dy: 0 });
     }
+    for (const c of this.cons) {
+      if (c.t !== 'angle') continue;
+      const g = this.angleGeometry(c);
+      if (!g) continue;
+      const b = document.createElement('button');
+      b.className = 'sk-dim';
+      b.textContent = fmt(c.v) + '°';
+      b.title = 'Drag to place (the corner you drop it in is the angle measured), click to edit';
+      b.addEventListener('pointerdown', (ev) => this.startAngleDrag(c, ev));
+      this.layer.appendChild(b);
+      this.labels.push({ el: b, at: g.text, dx: 0, dy: 0 });
+    }
     // constraint glyphs (coincident points show as shared nodes instead); can be hidden from the banner
     const stack = new Map<string, number>();
     const drawn = new Set<string>();
     for (const c of this.showConstraints ? this.cons : []) {
-      if (c.t === 'coincident') continue;
+      if (c.t === 'coincident' || c.t === 'angle') continue;
       let at: Vec2 | null = null, dx = 0, dy = 0;
       if (c.t === 'equal' || c.t === 'tangent') {
         // one icon on each of the two entities
@@ -1220,7 +1246,7 @@ export class Sketcher {
   }
 
   // ---------- small form (offset distance, pattern count) ----------
-  private openForm(anchor: { clientX: number; clientY: number } | undefined, title: string, fields: [string, string, number][], onOk: (v: Record<string, number>) => void, note?: string) {
+  private openForm(anchor: { clientX: number; clientY: number } | undefined, title: string, fields: [string, string, number][], onOk: (v: Record<string, number>) => void, note?: string, onRemove?: () => void) {
     this.dimEditor?.remove();
     const host = this.viewer.renderer.domElement.parentElement!;
     const r = host.getBoundingClientRect();
@@ -1254,6 +1280,13 @@ export class Sketcher {
     cancel.className = 'ghost';
     cancel.textContent = 'Cancel';
     row.append(ok, cancel);
+    if (onRemove) {
+      const rm = document.createElement('button');
+      rm.className = 'ghost';
+      rm.textContent = 'Remove';
+      rm.addEventListener('click', () => { ed.remove(); this.dimEditor = null; onRemove(); });
+      row.append(rm);
+    }
     ed.append(row);
     const x = anchor ? anchor.clientX - r.left + 10 : host.clientWidth / 2 - 100;
     const y = anchor ? anchor.clientY - r.top + 10 : 60;
@@ -1320,11 +1353,129 @@ export class Sketcher {
       const last = pts[pts.length - 1];
       if (!last || dist(last, p) > 1e-6) pts.push(p);
     }
-    const ent = ops.projectEdge(pts);
+    const ent = ops.projectEdge(pts, l.userData.bodyId !== undefined ? { b: l.userData.bodyId as string, e: l.userData.edgeIndex as number } : undefined);
     if (!ent) { this.cb.onHint('That edge is seen end-on from this plane, so there is nothing to project.'); return; }
     this.ents.push(ent);
     this.selected = new Set([ent.id]);
     this.changed(true);
+  }
+
+  // ---------- angle dimensions ----------
+  /** Corner of lines e and f that contains point t: ray signs, turn direction and the angle there (degrees). */
+  private angleCorner(e: SketchEntity, f: SketchEntity, t: Vec2) {
+    const X = ops.lineCross(e, f);
+    if (!X) return null;
+    const ue = ops.dirOf(e), uf = ops.dirOf(f);
+    let d: Vec2 = [t[0] - X[0], t[1] - X[1]];
+    if (Math.hypot(d[0], d[1]) < 1e-9) d = [ue[0] + uf[0], ue[1] + uf[1]];
+    const cr = (a: Vec2, b: Vec2) => a[0] * b[1] - a[1] * b[0];
+    for (const se of [1, -1] as const) {
+      for (const sf of [1, -1] as const) {
+        const a: Vec2 = [ue[0] * se, ue[1] * se], b: Vec2 = [uf[0] * sf, uf[1] * sf];
+        const s = cr(a, b) >= 0 ? 1 : -1;
+        if (cr(a, d) * s >= -1e-12 && cr(d, b) * s >= -1e-12) {
+          const v = (Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1]))) * 180) / Math.PI;
+          return { X, se, sf, s: s as 1 | -1, v };
+        }
+      }
+    }
+    return null;
+  }
+
+  private addAngle(e: SketchEntity, f: SketchEntity, at: Vec2, ev: MouseEvent) {
+    const k = this.angleCorner(e, f, at);
+    if (!k || k.v < 1e-6 || k.v > 180 - 1e-6) return false;
+    const c: SketchConstraint = { id: ops.uid(), t: 'angle', e: e.id, f: f.id, v: +k.v.toFixed(6), se: k.se, sf: k.sf, s: k.s, at: [at[0] - k.X[0], at[1] - k.X[1]] };
+    this.cons.push(c);
+    this.changed(true);
+    this.openAngleEditor(c, ev);
+    return true;
+  }
+
+  /** Arc, arrows and extension lines of an angle dimension, in sketch coordinates. */
+  private angleGeometry(c: Extract<SketchConstraint, { t: 'angle' }>) {
+    const e = this.ents.find((x) => x.id === c.e), f = this.ents.find((x) => x.id === c.f);
+    if (e?.t !== 'line' || f?.t !== 'line') return null;
+    const X = ops.lineCross(e, f);
+    if (!X) return null;
+    const px = this.viewer.pixelSize();
+    const ue = ops.dirOf(e), uf = ops.dirOf(f);
+    const a: Vec2 = [ue[0] * c.se, ue[1] * c.se], b: Vec2 = [uf[0] * c.sf, uf[1] * c.sf];
+    const at = c.at ?? [(a[0] + b[0]) * px * 30, (a[1] + b[1]) * px * 30];
+    const r = Math.max(px * 12, Math.hypot(at[0], at[1]));
+    const text: Vec2 = [X[0] + at[0], X[1] + at[1]];
+    const t0 = Math.atan2(a[1], a[0]);
+    const sweep = Math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]);
+    const P = (t: number): Vec2 => [X[0] + r * Math.cos(t), X[1] + r * Math.sin(t)];
+    const segs: [Vec2, Vec2][] = [];
+    const n = Math.max(8, Math.ceil(Math.abs(sweep) * 24));
+    for (let i = 0; i < n; i++) segs.push([P(t0 + (sweep * i) / n), P(t0 + (sweep * (i + 1)) / n)]);
+    // text left outside the corner (the lines turned since it was placed): carry the arc on to it
+    const sg0 = Math.sign(sweep) || 1;
+    let rel = (Math.atan2(at[1], at[0]) - t0) * sg0;
+    rel = ((rel % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+    const span = Math.abs(sweep);
+    if (rel > span) {
+      const [from, by] = rel - span < 2 * Math.PI - rel ? [t0 + sweep, (rel - span) * sg0] : [t0, -(2 * Math.PI - rel) * sg0];
+      const m = Math.max(2, Math.ceil(Math.abs(by) * 24));
+      for (let i = 0; i < m; i++) segs.push([P(from + (by * i) / m), P(from + (by * (i + 1)) / m)]);
+    }
+    // extension lines where the arc lands past the end of a line
+    for (const [l, u] of [[e, a], [f, b]] as [SketchEntity, Vec2][]) {
+      const ts = l.p!.map((p) => (p[0] - X[0]) * u[0] + (p[1] - X[1]) * u[1]);
+      const far = Math.max(...ts), near = Math.min(...ts);
+      const from = r > far ? far : r < near ? near : null;
+      if (from === null || Math.abs(r - from) < px * 4) continue;
+      const dir = r > from ? 1 : -1;
+      segs.push([[X[0] + u[0] * (from + dir * px * 3), X[1] + u[1] * (from + dir * px * 3)], [X[0] + u[0] * (r + dir * px * 5), X[1] + u[1] * (r + dir * px * 5)]]);
+    }
+    const sg = Math.sign(sweep) || 1;
+    const tan = (t: number, k: number): Vec2 => [-Math.sin(t) * k, Math.cos(t) * k];
+    const arrows = [{ tip: P(t0), dir: tan(t0, -sg) }, { tip: P(t0 + sweep), dir: tan(t0 + sweep, sg) }];
+    return { text, segs, arrows };
+  }
+
+  private startAngleDrag(c: Extract<SketchConstraint, { t: 'angle' }>, down: PointerEvent) {
+    if (down.button !== 0) return;
+    down.stopPropagation();
+    down.preventDefault();
+    let moved = false;
+    const onMove = (ev: PointerEvent) => {
+      if (!moved && Math.hypot(ev.clientX - down.clientX, ev.clientY - down.clientY) < 3) return;
+      moved = true;
+      const raw = this.local(ev);
+      const e = this.ents.find((x) => x.id === c.e), f = this.ents.find((x) => x.id === c.f);
+      if (!raw || !e || !f) return;
+      const k = this.angleCorner(e, f, raw);
+      if (!k) return;
+      c.at = [raw[0] - k.X[0], raw[1] - k.X[1]];
+      if (k.se !== c.se || k.sf !== c.sf) {
+        // another corner: the dimension now measures that corner as it already is, so nothing moves
+        c.se = k.se; c.sf = k.sf; c.s = k.s; c.v = +k.v.toFixed(6);
+      }
+      this.render();
+      this.cb.onChange(structuredClone(this.ents), structuredClone(this.cons), false);
+    };
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (moved) this.changed(true);
+      else this.openAngleEditor(c, ev);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
+
+  private openAngleEditor(c: Extract<SketchConstraint, { t: 'angle' }>, ev: { clientX: number; clientY: number }) {
+    this.openForm(ev, 'Angle', [['v', 'Angle (°)', c.v]], (v) => {
+      if (!(v.v > 0 && v.v < 180)) { this.cb.onHint('An angle dimension must be between 0 and 180 degrees.'); return; }
+      c.v = v.v;
+      solve(this.ents, this.cons);
+      this.changed(true);
+    }, undefined, () => {
+      this.cons = this.cons.filter((x) => x !== c);
+      this.changed(true);
+    });
   }
 
   private positionLabels() {

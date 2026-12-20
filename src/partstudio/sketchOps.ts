@@ -2,7 +2,7 @@
 // mirror, linear pattern, projected (Use) edges, and the constraint tools. The sketcher calls these and
 // then runs the solver. Nothing here touches the viewport.
 import type { PtRef, SketchConstraint, SketchEntity, Vec2 } from '../model/document';
-import { arcInfo, entityEnds, inSweep, sampleEntity } from '../kernel/sketchGeom.js';
+import { arcInfo, entityEnds, fitEdge, inSweep, sampleEntity } from '../kernel/sketchGeom.js';
 import { coincidentGroup, entityRefs, point, pruneConstraints, refKey, sameRef } from './solver';
 
 export const uid = () => Math.random().toString(36).slice(2, 9);
@@ -17,6 +17,18 @@ const dist = (a: Vec2, b: Vec2) => len(sub(a, b));
 const cp = (p: Vec2): Vec2 => [p[0], p[1]];
 export const isRound = (e?: SketchEntity) => !!e && (e.t === 'circle' || e.t === 'arc');
 export const radiusOf = (e: SketchEntity) => (e.t === 'arc' ? dist(e.c!, e.p![0]) : e.r!);
+
+/** Unit direction of a line, p0 to p1. */
+export const dirOf = (l: SketchEntity): Vec2 => unit(sub(l.p![1], l.p![0]));
+
+/** Where the infinite lines through two lines cross, or null when they are parallel. */
+export function lineCross(e: SketchEntity, f: SketchEntity): Vec2 | null {
+  const [a, b] = e.p!, [c, d] = f.p!;
+  const r = sub(b, a), q = sub(d, c), den = cross(r, q);
+  if (Math.abs(den) < 1e-12 * (len(r) * len(q) || 1)) return null;
+  const t = cross(sub(c, a), q) / den;
+  return add(a, r, t);
+}
 
 // ---------- drawing helpers ----------
 
@@ -141,6 +153,7 @@ export function trim(entsIn: SketchEntity[], consIn: SketchConstraint[], id: str
   const e = ents.find((x) => x.id === id);
   if (!e) return 'Nothing to trim';
   if (e.t === 'spline' || e.t === 'rect') return 'Trim works on lines, arcs and circles';
+  if (e.src) return 'Converted edges follow the model, so they cannot be trimmed';
   const hits: { p: Vec2; by: string }[] = [];
   for (const o of ents) if (o.id !== id && o.t !== 'rect') for (const p of intersect(e, o)) hits.push({ p, by: o.id });
   const remove = () => ({ ents: ents.filter((x) => x.id !== id), cons: pruneConstraints(ents.filter((x) => x.id !== id), cons) });
@@ -365,7 +378,7 @@ export function mirror(ents: SketchEntity[], axisId: string, id: string) {
   const refl = (x: Vec2): Vec2 => { const v = sub(x, p), k = dot(v, u); return add(p, sub(add([0, 0], u, 2 * k), v)); };
   const m: SketchEntity = structuredClone(e);
   m.id = uid();
-  delete m.dAt; delete m.d; delete m.dd; delete m.dr; delete m.dMode; delete m.fixed;
+  delete m.dAt; delete m.d; delete m.dd; delete m.dr; delete m.dMode; delete m.fixed; delete m.src;
   const pairs: [string, string][] = [];
   if (m.t === 'line') { m.p = [refl(e.p![0]), refl(e.p![1])]; pairs.push(['p0', 'p0'], ['p1', 'p1']); }
   if (m.t === 'circle') { m.c = refl(e.c!); pairs.push(['c', 'c']); }
@@ -388,7 +401,7 @@ export function pattern(ents: SketchEntity[], cons: SketchConstraint[], ids: str
       const m: SketchEntity = structuredClone(e);
       m.id = uid();
       map.set(e.id, m.id);
-      delete m.d; delete m.dd; delete m.dr; delete m.dAt; delete m.dMode; delete m.fixed;
+      delete m.d; delete m.dd; delete m.dr; delete m.dAt; delete m.dMode; delete m.fixed; delete m.src;
       if (m.p) m.p = [mv(m.p[0]), mv(m.p[1])];
       if (m.c) m.c = mv(m.c);
       if (m.pts) m.pts = m.pts.map(mv);
@@ -418,31 +431,9 @@ export function pattern(ents: SketchEntity[], cons: SketchConstraint[], ids: str
  * A model edge projected onto the sketch plane (points already in sketch coordinates), as a fixed
  * line, circle, arc or spline.
  */
-export function projectEdge(pts: Vec2[]): SketchEntity | null {
-  const clean = pts.filter((p, i) => i === 0 || dist(p, pts[i - 1]) > 1e-6);
-  if (clean.length < 2) return null;
-  const a = clean[0], b = clean[clean.length - 1];
-  const span = Math.max(...clean.map((p) => dist(p, a)));
-  if (span < 1e-6) return null;
-  const tol = Math.max(1e-4, span * 1e-3);
-  const L = dist(a, b);
-  if (L > 1e-6 && clean.every((p) => Math.abs(cross(sub(b, a), sub(p, a))) / L < tol)) return { id: uid(), t: 'line', p: [cp(a), cp(b)], fixed: true };
-  const closed = dist(a, b) < tol;
-  const mid = clean[Math.floor(clean.length / 2)];
-  const q = clean[Math.floor(clean.length / 4)];
-  const c = closed ? circumcenter(a, q, mid) : circumcenter(a, mid, b);
-  if (c) {
-    const r = dist(c, a);
-    if (clean.every((p) => Math.abs(dist(p, c) - r) < tol)) {
-      if (closed) return { id: uid(), t: 'circle', c, r, fixed: true };
-      const arc = arcThrough(a, b, mid);
-      if (arc) { arc.fixed = true; return arc; }
-    }
-  }
-  const step = Math.max(1, Math.ceil(clean.length / 12));
-  const ptsOut = clean.filter((_, i) => i % step === 0);
-  if (dist(ptsOut[ptsOut.length - 1], b) > 1e-9) ptsOut.push(b);
-  return { id: uid(), t: 'spline', pts: ptsOut.map(cp), fixed: true };
+export function projectEdge(pts: Vec2[], src?: { b: string; e: number }): SketchEntity | null {
+  const g = fitEdge(pts);
+  return g ? { id: uid(), ...g, fixed: true, ...(src ? { src } : {}) } : null;
 }
 
 // ---------- constraint tools ----------

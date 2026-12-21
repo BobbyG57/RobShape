@@ -81,6 +81,8 @@ node scripts/phase0.mjs part.step out/   # real-part bench: import, fillet, bool
 
 Documents autosave in the browser (IndexedDB). Document menu > Save to file (Ctrl+S) writes a `.robshape` file that opens in any browser, imported STEP parts included; drop it on the documents page or use Open document file to bring it back. The backup chip in the top bar (Chrome or Edge) picks a folder on your computer; from then on every change is written there a few seconds later as `<Document>.robshape`, with one copy per day in `History/`. After a browser restart the chip shows "Backup paused": click it to allow writing again.
 
+The file format is documented in [docs/file-format.md](docs/file-format.md).
+
 Versions: click **Main** next to the document name to create a named version (a frozen copy), restore one into Main (what you had is saved as a version first, and Ctrl+Z undoes the restore), or open one as a new document. Versions live in IndexedDB under `ver:<document id>` (`src/model/versions.ts`) and travel inside `.robshape` files and backups.
 
 ## Face and edge references

@@ -24,28 +24,15 @@ import { buildPartObject, faceGeometry, faceOfTriangle } from '../viewer/meshObj
 import { getUnits, niceDefault, showLength, useUnits } from '../model/units';
 import { DialogFrame, LengthField, NumberField, Segmented, Toolbar, type ToolDef } from '../ui/Toolbar';
 import { ContextMenu, useContextMenu, type MenuItem } from '../ui/ContextMenu';
-import { icons } from '../components/icons';
+import { icons, type IconName } from '../components/icons';
 import { Sketcher, entityLine, SKETCH_COLORS, type SketchStatus, type SketchTool } from './sketcher';
 import { FeatureList } from './FeatureList';
 import { applyProjections, applyRefFixes } from './linked';
+import { COMMANDS, FEATURE_TITLE, meta } from '../commands/commands';
 import { PLANE_LABEL, faceFrameOf, frameKey, frameMatrix, frameViewDir, isPlanarFace, planeFrame, planeMatrix, sketchFrameOf, sketchPlaneLabel } from './geometry';
 
-export const FEATURE_LABEL: Record<FeatureType, string> = {
-  sketch: 'Sketch',
-  import: 'Import',
-  extrude: 'Extrude',
-  revolve: 'Revolve',
-  fillet: 'Fillet',
-  chamfer: 'Chamfer',
-  shell: 'Shell',
-  moveFace: 'Move face',
-  boolean: 'Boolean',
-  plane: 'Plane',
-  sweep: 'Sweep',
-  split: 'Split',
-  draft: 'Draft',
-  helix: 'Helix',
-};
+/** Feature names as the command list has them (src/commands/commands.ts). */
+export const FEATURE_LABEL: Record<FeatureType, string> = FEATURE_TITLE;
 
 /** Features whose references are picked on the model as it was before them. */
 const PICKS_GEOMETRY = new Set<FeatureType>(['fillet', 'chamfer', 'shell', 'moveFace', 'boolean', 'draft', 'split']);
@@ -947,7 +934,10 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
         return;
       }
       if (!e.shiftKey) return;
-      const map: Record<string, FeatureType> = { S: 'sketch', E: 'extrude', W: 'revolve', F: 'fillet' };
+      // Shift+letter shortcuts from the command list (Shift+S sketch, Shift+E extrude, ...)
+      const map: Record<string, FeatureType> = Object.fromEntries(
+        COMMANDS.filter((c) => c.id.startsWith('part.') && c.shortcut?.startsWith('Shift+')).map((c) => [c.shortcut!.slice(6).toUpperCase(), c.id.slice(5) as FeatureType]),
+      );
       const type = map[e.key.toUpperCase()];
       if (type) { e.preventDefault(); startRef.current(type); }
     };
@@ -956,28 +946,33 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
   }, [accept, cancel]);
 
   // ---------- toolbars ----------
+  // names, icons and shortcuts come from the command list (src/commands/commands.ts), shared with the CLI and command search
+  const tool = (cmd: string) => {
+    const m = meta(cmd);
+    return { label: m.label, icon: m.icon as IconName, shortcut: m.shortcut };
+  };
   const draft = editing?.draft;
   const modelTools: ToolDef[][] = ([
-    [{ id: 'sketch', label: 'Sketch', icon: 'sketch', shortcut: 'Shift+S', onClick: () => start('sketch') }],
+    [{ id: 'sketch', ...tool('part.sketch'), onClick: () => start('sketch') }],
     [
-      { id: 'extrude', label: 'Extrude', icon: 'extrude', shortcut: 'Shift+E', onClick: () => start('extrude') },
-      { id: 'revolve', label: 'Revolve', icon: 'revolve', shortcut: 'Shift+W', onClick: () => start('revolve') },
-      { id: 'sweep', label: 'Sweep', icon: 'sweep', onClick: () => start('sweep') },
+      { id: 'extrude', ...tool('part.extrude'), onClick: () => start('extrude') },
+      { id: 'revolve', ...tool('part.revolve'), onClick: () => start('revolve') },
+      { id: 'sweep', ...tool('part.sweep'), onClick: () => start('sweep') },
     ],
     [
-      { id: 'fillet', label: 'Fillet', icon: 'fillet', shortcut: 'Shift+F', onClick: () => start('fillet') },
-      { id: 'chamfer', label: 'Chamfer', icon: 'chamfer', onClick: () => start('chamfer') },
-      { id: 'draft', label: 'Draft', icon: 'draft', onClick: () => start('draft') },
-      { id: 'shell', label: 'Shell', icon: 'shell', onClick: () => start('shell') },
+      { id: 'fillet', ...tool('part.fillet'), onClick: () => start('fillet') },
+      { id: 'chamfer', ...tool('part.chamfer'), onClick: () => start('chamfer') },
+      { id: 'draft', ...tool('part.draft'), onClick: () => start('draft') },
+      { id: 'shell', ...tool('part.shell'), onClick: () => start('shell') },
     ],
-    [{ id: 'moveFace', label: 'Move face', icon: 'moveFace', onClick: () => start('moveFace') }],
+    [{ id: 'moveFace', ...tool('part.moveFace'), onClick: () => start('moveFace') }],
     [
-      { id: 'boolean', label: 'Boolean', icon: 'boolean', onClick: () => start('boolean') },
-      { id: 'split', label: 'Split', icon: 'split', onClick: () => start('split') },
+      { id: 'boolean', ...tool('part.boolean'), onClick: () => start('boolean') },
+      { id: 'split', ...tool('part.split'), onClick: () => start('split') },
     ],
     [
-      { id: 'plane', label: 'Plane', icon: 'plane', onClick: () => start('plane') },
-      { id: 'helix', label: 'Helix', icon: 'helix', onClick: () => start('helix') },
+      { id: 'plane', ...tool('part.plane'), onClick: () => start('plane') },
+      { id: 'helix', ...tool('part.helix'), onClick: () => start('helix') },
     ],
     [{ id: 'import', label: importing ? `Importing ${importing}…` : 'Import STEP', icon: 'import', disabled: !!importing, onClick: () => stepInput.current?.click() }],
   ] as ToolDef[][]).map((g) => g.map((t) => ({ ...t, active: draft?.type === t.id, disabled: t.disabled || (!!editing && !t.soon) })));

@@ -102,7 +102,11 @@ async function collectImports(docs: RsDocument[]): Promise<Record<string, Import
 /** A document, its versions and its imported data as a .robshape file (gzipped JSON). */
 export async function writeDocFile(doc: RsDocument, versions: Version[] = []): Promise<Blob> {
   const files = await collectImports([doc, ...versions.map((v) => v.doc)]);
-  const file: DocFile = { format: 'robshape-document', version: 1, saved: new Date().toISOString(), doc, versions, files };
+  return encodeDocFile({ format: 'robshape-document', version: 1, saved: new Date().toISOString(), doc, versions, files });
+}
+
+/** A DocFile as .robshape bytes (gzipped JSON). Also used by the CLI (scripts/rs.ts). */
+export function encodeDocFile(file: DocFile): Promise<Blob> {
   return gzip(JSON.stringify(file, replacer));
 }
 

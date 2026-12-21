@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { emptyAssembly, emptyPartStudio, normalizeDocument, starterDocument, uid, type RsDocument } from './document';
 import { lastUnits } from './units';
 import { idb } from './idb.js';
+import { listVersions, setVersions } from './versions';
 
 /**
  * The documents library behind the home page: every document the browser holds, the folders
@@ -204,12 +205,16 @@ export async function deleteForever(ids: string[]) {
   const gone = new Set(ids);
   const lib = await loadLibrary();
   const dropImports = new Set<string>();
-  for (const id of ids) (await loadDoc(id))?.imports.forEach((f) => dropImports.add(f.id));
+  const used = async (id: string) => [await loadDoc(id), ...(await listVersions(id)).map((v) => v.doc)].flatMap((d) => d?.imports.map((f) => f.id) ?? []);
+  for (const id of ids) (await used(id)).forEach((f) => dropImports.add(f));
   for (const d of lib.docs) {
     if (gone.has(d.id) || !dropImports.size) continue;
-    (await loadDoc(d.id))?.imports.forEach((f) => dropImports.delete(f.id));
+    (await used(d.id)).forEach((f) => dropImports.delete(f));
   }
-  for (const id of ids) await idb('docs', 'readwrite', (s) => s.delete(docKey(id))).catch(() => undefined);
+  for (const id of ids) {
+    await idb('docs', 'readwrite', (s) => s.delete(docKey(id))).catch(() => undefined);
+    await setVersions(id, []);
+  }
   for (const f of dropImports) {
     await idb('imports', 'readwrite', (s) => s.delete(f)).catch(() => undefined);
     await idb('steps', 'readwrite', (s) => s.delete(f)).catch(() => undefined);

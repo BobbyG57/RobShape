@@ -17,7 +17,7 @@ import {
 import { uid } from '../model/document';
 import { homeIcons as hi } from './homeIcons';
 import { BackupChip } from '../components/BackupChip';
-import { isDocFile, readDocFile } from '../model/docFile';
+import { isDocFile, openDocFile } from '../model/docFile';
 import './home.css';
 
 /**
@@ -259,8 +259,7 @@ export function Home({ onOpen }: Props) {
     let last: string | null = null;
     for (const f of docs) {
       try {
-        const d = await readDocFile(f);
-        last = await createDoc(d, currentFolder);
+        last = await openDocFile(f, currentFolder);
       } catch (err) {
         setDialog(<ConfirmDialog title={`Could not open ${f.name}`} text={String(err instanceof Error ? err.message : err)} ok="OK" onOk={() => setDialog(null)} />);
       }

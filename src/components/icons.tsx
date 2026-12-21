@@ -82,6 +82,7 @@ export const icons = {
   rotate: <I size={16}><path d="M15 6a6 6 0 1 0 1 6" /><path d="M16 2v4h-4" /></I>,
   download: <I size={16}><path d="M10 3v10M6 9l4 4 4-4M4 17h12" /></I>,
   upload: <I size={16}><path d="M10 13V3M6 7l4-4 4 4M4 17h12" /></I>,
+  restoreVersion: <I size={16}><path d="M4 10a6 6 0 1 0 2-4.5" /><path d="M4 3v3.5h3.5" /><path d="M10 7v3l2 1.5" /></I>,
   newDoc: <I size={16}><path d="M5 3h7l3 3v11H5z" /><path d="M10 8v6M7 11h6" /></I>,
   edit: <I size={16}><path d="M4 16l1-4 8-8 3 3-8 8z" /></I>,
   // feature list

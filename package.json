@@ -8,7 +8,8 @@
     "build": "tsc -p . && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -p .",
-    "test:kernel": "node scripts/kernel-test.mjs"
+    "test:kernel": "node scripts/kernel-test.mjs",
+    "test:refs": "node scripts/refs-test.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",

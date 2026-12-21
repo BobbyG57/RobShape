@@ -5,6 +5,7 @@ import * as R from 'replicad';
 import { PLANES } from './planes.js';
 import { arcPoint, entityEnds, fitEdge, sampleEntity, splineBeziers } from './sketchGeom.js';
 import { stepStructure } from './stepStructure.js';
+import { resolveRefs } from './refs.js';
 
 export { PLANES };
 
@@ -210,13 +211,25 @@ export function rebuild(features, { upTo = features.length, imports = new Map() 
   const byId = Object.fromEntries(features.map((f) => [f.id, f]));
   const frames = {}; // sketch id -> frame, resolved when the sketch replays
   const curves = []; // {id, name, wire}: helixes (shown in the view, usable as sweep paths)
+  const fixed = new Map(); // feature id -> the feature with its face/edge references updated (refs.js)
   for (let fi = 0; fi < Math.min(upTo, features.length); fi++) {
-    const f = features[fi];
+    let f = features[fi];
     if (f.suppressed) { status[f.id] = { ok: true, suppressed: true }; continue; }
     const before = bodies.map((b) => [b, b.shape]);
     const lenient = new Map();
     let warning = null;
     try {
+      // faces and edges are found again by what they look like, not only by number (see refs.js)
+      const rr = resolveRefs(f, bodies);
+      if (rr.lost) {
+        status[f.id] = { ok: false, missing: rr.lost, error: `Missing item: ${rr.lost === 1 ? 'a picked face or edge no longer exists' : `${rr.lost} picked faces or edges no longer exist`} after an earlier change. Edit the feature and pick ${rr.lost === 1 ? 'it' : 'them'} again.` };
+        continue;
+      }
+      if (rr.changed) {
+        f = rr.feature;
+        byId[f.id] = f;
+        fixed.set(f.id, f);
+      }
       if (f.type === 'sketch') {
         const frame = sketchPlane(f, byId, bodies);
         frames[f.id] = frame;
@@ -355,6 +368,7 @@ export function rebuild(features, { upTo = features.length, imports = new Map() 
       status[f.id] = { ok: false, error: err instanceof Error ? err.message : 'The geometry kernel could not build this. Try other references or sizes.' };
     }
   }
+  for (const [id, f] of fixed) if (status[id]?.ok) status[id].fixed = f;
   return { bodies, status, curves };
 }
 

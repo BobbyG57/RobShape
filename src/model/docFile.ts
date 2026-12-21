@@ -2,6 +2,8 @@ import type { MeshPart } from '../kernel/types';
 import { normalizeDocument, type RsDocument } from './document';
 import { idb } from './idb.js';
 import { storeImport } from './store';
+import { createDoc } from './library';
+import { listVersions, setVersions, type Version } from './versions';
 
 /**
  * The .robshape document file: everything one document needs, so it opens in any browser.
@@ -9,6 +11,7 @@ import { storeImport } from './store';
  *   gzip( JSON {
  *     format: 'robshape-document', version: 1, saved: ISO time,
  *     doc:   the RsDocument (features, tabs, mates; plain readable JSON),
+ *     versions?: named versions, newest first ({ id, name, created, doc, ... }),
  *     files: { <import id>: { meshes?: MeshPart[], step?: bytes } }   imported STEP data kept in IndexedDB
  *   })
  *
@@ -29,6 +32,7 @@ export interface DocFile {
   version: 1;
   saved: string;
   doc: RsDocument;
+  versions?: Version[];
   files: Record<string, ImportData>;
 }
 
@@ -76,10 +80,16 @@ async function gunzip(blob: Blob): Promise<string> {
 }
 
 /** The imported STEP data a document uses, read from this browser's IndexedDB. */
-async function collectImports(doc: RsDocument): Promise<Record<string, ImportData>> {
-  const ids = new Set(doc.imports.map((f) => f.id));
+export function importIds(doc: RsDocument, into = new Set<string>()) {
+  doc.imports.forEach((f) => into.add(f.id));
   // Part Studio Import features keep their own file ids too
-  for (const t of doc.tabs) if (t.kind === 'partStudio') for (const f of t.features) if (f.type === 'import') ids.add(f.file);
+  for (const t of doc.tabs) if (t.kind === 'partStudio') for (const f of t.features) if (f.type === 'import') into.add(f.file);
+  return into;
+}
+
+async function collectImports(docs: RsDocument[]): Promise<Record<string, ImportData>> {
+  const ids = new Set<string>();
+  docs.forEach((d) => importIds(d, ids));
   const files: Record<string, ImportData> = {};
   for (const id of ids) {
     const meshes = await idb<MeshPart[] | undefined>('imports', 'readonly', (s) => s.get(id)).catch(() => undefined);
@@ -89,9 +99,10 @@ async function collectImports(doc: RsDocument): Promise<Record<string, ImportDat
   return files;
 }
 
-/** A document and its imported data as a .robshape file (gzipped JSON). */
-export async function writeDocFile(doc: RsDocument): Promise<Blob> {
-  const file: DocFile = { format: 'robshape-document', version: 1, saved: new Date().toISOString(), doc, files: await collectImports(doc) };
+/** A document, its versions and its imported data as a .robshape file (gzipped JSON). */
+export async function writeDocFile(doc: RsDocument, versions: Version[] = []): Promise<Blob> {
+  const files = await collectImports([doc, ...versions.map((v) => v.doc)]);
+  const file: DocFile = { format: 'robshape-document', version: 1, saved: new Date().toISOString(), doc, versions, files };
   return gzip(JSON.stringify(file, replacer));
 }
 
@@ -101,14 +112,15 @@ export async function parseDocFile(blob: Blob): Promise<DocFile> {
   const text = head[0] === 0x1f && head[1] === 0x8b ? await gunzip(blob) : await blob.text();
   const raw = JSON.parse(text, reviver) as Partial<DocFile> & Record<string, unknown>;
   if (raw.format === 'robshape-document') {
-    return { format: 'robshape-document', version: 1, saved: String(raw.saved ?? ''), doc: normalizeDocument(raw.doc), files: raw.files ?? {} };
+    const versions = (raw.versions ?? []).map((v) => ({ ...v, doc: normalizeDocument(v.doc) }));
+    return { format: 'robshape-document', version: 1, saved: String(raw.saved ?? ''), doc: normalizeDocument(raw.doc), versions, files: raw.files ?? {} };
   }
   if (Array.isArray(raw.tabs)) return { format: 'robshape-document', version: 1, saved: '', doc: normalizeDocument(raw), files: {} };
   throw new Error('not a RobShape document');
 }
 
-/** Read a document file and put its imported STEP data into this browser, ready to add to the library. */
-export async function readDocFile(blob: Blob): Promise<RsDocument> {
+/** Read a document file into this browser: its imported STEP data, the document and its versions. Returns the new document's id. */
+export async function openDocFile(blob: Blob, folder: string | null): Promise<string> {
   const f = await parseDocFile(blob);
   for (const [id, data] of Object.entries(f.files)) {
     if (data.meshes) await storeImport(id, data.meshes);
@@ -117,7 +129,9 @@ export async function readDocFile(blob: Blob): Promise<RsDocument> {
       await idb('steps', 'readwrite', (s) => s.put(bytes, id)).catch(() => undefined);
     }
   }
-  return f.doc;
+  const id = await createDoc(f.doc, folder);
+  if (f.versions?.length) await setVersions(id, f.versions);
+  return id;
 }
 
 /** A file name for a document: its name with characters Windows and macOS refuse replaced. */
@@ -130,8 +144,8 @@ export function isDocFile(name: string) {
 }
 
 /** Save a document file to the computer through the browser's download. */
-export async function downloadDocFile(doc: RsDocument) {
-  const blob = await writeDocFile(doc);
+export async function downloadDocFile(docId: string, doc: RsDocument) {
+  const blob = await writeDocFile(doc, await listVersions(docId));
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = docFileName(doc.name);

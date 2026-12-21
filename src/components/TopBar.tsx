@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { icons } from './icons';
 import { BackupChip } from './BackupChip';
 import type { KernelState } from '../kernel/types';
@@ -17,9 +17,11 @@ interface Props {
   onDownload: () => void;
   onImport: () => void;
   onOnshape: () => void;
+  /** the version chip ("Main") and its menu */
+  versions: ReactNode;
 }
 
-export function TopBar({ docName, onRename, units, onUnits, kernel, onHome, onNew, onOpen, onDownload, onImport, onOnshape }: Props) {
+export function TopBar({ docName, onRename, units, onUnits, kernel, onHome, onNew, onOpen, onDownload, onImport, onOnshape, versions }: Props) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(docName);
   const [menu, setMenu] = useState(false);
@@ -85,7 +87,7 @@ export function TopBar({ docName, onRename, units, onUnits, kernel, onHome, onNe
               {docName}
             </button>
           )}
-          <span className="doc-branch">Main</span>
+          {versions}
         </div>
         <div className="docbar-right">
           <BackupChip />

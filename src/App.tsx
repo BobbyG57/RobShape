@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { TopBar } from './components/TopBar';
+import { VersionsButton } from './components/Versions';
 import { Viewport } from './components/Viewport';
 import { TabBar } from './components/TabBar';
 import { icons } from './components/icons';
@@ -15,7 +16,7 @@ import {
   type Tab,
 } from './model/document';
 import { useHistory } from './model/history';
-import { DOC_FILE_ACCEPT, downloadDocFile, readDocFile } from './model/docFile';
+import { DOC_FILE_ACCEPT, downloadDocFile, openDocFile } from './model/docFile';
 import { scheduleBackup } from './model/backup';
 import { blankDocument, createDoc, loadDoc, loadLibrary, markOpened, saveDoc, setThumb } from './model/library';
 import { Home } from './home/Home';
@@ -211,15 +212,14 @@ function Workspace({ docId, initial, onHome, onOpenDoc }: WorkspaceProps) {
   // ---- document file ----
   const download = async () => {
     try {
-      await downloadDocFile(docRef.current);
+      await downloadDocFile(docId, docRef.current);
     } catch (err) {
       showToast(`Could not save the file: ${err instanceof Error ? err.message : err}`);
     }
   };
   const open = async (file: File) => {
     try {
-      const d = await readDocFile(file);
-      onOpenDoc(await createDoc(d, await currentFolder()));
+      onOpenDoc(await openDocFile(file, await currentFolder()));
     } catch (err) {
       showToast(`Could not open ${file.name}: ${err instanceof Error ? err.message : err}`);
     }
@@ -311,6 +311,18 @@ function Workspace({ docId, initial, onHome, onOpenDoc }: WorkspaceProps) {
         onDownload={download}
         onImport={() => importInput.current?.click()}
         onOnshape={() => setOnshapeHelp(true)}
+        versions={
+          <VersionsButton
+            docId={docId}
+            doc={doc}
+            snapshot={() => viewerRef.current?.snapshot() ?? undefined}
+            onRestore={(v) => {
+              commit((d) => ({ ...structuredClone(v.doc), name: d.name }));
+              showToast(`Restored ${v.name}. What you had is kept as a version, and Ctrl+Z undoes the restore.`);
+            }}
+            onOpenCopy={async (v) => onOpenDoc(await createDoc({ ...structuredClone(v.doc), name: `${doc.name} - ${v.name}` }, await currentFolder()))}
+          />
+        }
       />
       <div className="toolbar" role="toolbar" aria-label={active.kind === 'partStudio' ? 'Part Studio tools' : 'Assembly tools'}>
         <button className="tool-btn icon-only" title="Undo (Ctrl+Z)" disabled={!h.canUndo} onClick={undo}>{icons.undo}</button>

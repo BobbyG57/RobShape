@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { idb } from './idb.js';
 import { loadDoc, loadLibrary, type DocMeta } from './library';
 import { docFileName, writeDocFile } from './docFile';
+import { listVersions } from './versions';
 
 /**
  * Automatic backups into a folder on the computer (File System Access API: Chrome and Edge).
@@ -177,7 +178,7 @@ async function writeBackups(ids: string[]) {
       const meta = lib.docs.find((d) => d.id === id);
       const doc = await loadDoc(id);
       if (!meta || !doc || meta.trashed) continue;
-      const blob = await writeDocFile(doc);
+      const blob = await writeDocFile(doc, await listVersions(id));
       const name = nameOf(meta);
       await writeFile(saved.handle, name, blob);
       await writeFile(history, name.replace(/\.robshape$/, ` ${day(now)}.robshape`), blob);

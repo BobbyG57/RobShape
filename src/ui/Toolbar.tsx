@@ -54,6 +54,8 @@ export function DialogFrame(p: {
   onOk: () => void;
   onCancel: () => void;
   error?: string;
+  /** quick fixes shown under the error */
+  fixes?: { label: string; onClick: () => void }[];
   busy?: boolean;
   children: React.ReactNode;
 }) {
@@ -72,7 +74,20 @@ export function DialogFrame(p: {
       <div className="fd-body">
         {p.children}
         {p.busy && <div className="fd-note">Rebuilding…</div>}
-        {p.error && <div className="fd-note error">{p.error}</div>}
+        {p.error && (
+          <div className="fd-note error">
+            {p.error}
+            {!!p.fixes?.length && (
+              <div className="fd-fixes">
+                {p.fixes.map((f) => (
+                  <button key={f.label} onClick={f.onClick}>
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

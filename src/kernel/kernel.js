@@ -322,8 +322,9 @@ export function rebuild(features, { upTo = features.length, imports = new Map() 
           if (sel.length !== idxs.length) throw new Error('Edge reference lost (part changed)');
           const smooth = smoothEdges(body.shape, idxs);
           if (idxs.some((i) => smooth[i])) throw new Error('A selected edge is smooth (its faces already blend into each other) or a seam, so it cannot be rounded. Pick a sharp edge.');
-          const cfg = (e) => (sel.some((s) => s.isSame(e)) ? r : null);
-          body.shape = f.type === 'fillet' ? body.shape.fillet(cfg) : body.shape.chamfer(cfg);
+          const res = tryRound(body.shape, sel, r, f.type, lenient.get(body));
+          if (!res) throw memoDiagnosis(f, body, () => roundFailure(f, body, idxs, sel, r, lenient.get(body)));
+          body.shape = res;
         }
       } else if (f.type === 'shell') {
         const t = Number(f.thickness);
@@ -335,7 +336,9 @@ export function rebuild(features, { upTo = features.length, imports = new Map() 
           const sel = idxs.map((i) => all[i]).filter(Boolean);
           if (sel.length !== idxs.length) throw new Error('Face reference lost (part changed)');
           // Replicad only calls filter.find(shape); hand it the picked faces directly.
-          body.shape = body.shape.shell({ thickness: f.outward ? t : -t, filter: { find: () => sel } });
+          const res = tryShell(body.shape, sel, t, f.outward);
+          if (!res) throw memoDiagnosis(f, body, () => shellFailure(f, body, idxs, t));
+          body.shape = res;
         }
       } else if (f.type === 'boolean') {
         const targets = (f.targets || []).map((id) => bodyOf(bodies, id));
@@ -366,10 +369,196 @@ export function rebuild(features, { upTo = features.length, imports = new Map() 
     } catch (err) {
       // OpenCascade throws bare WebAssembly exceptions with no message.
       status[f.id] = { ok: false, error: err instanceof Error ? err.message : 'The geometry kernel could not build this. Try other references or sizes.' };
+      if (err instanceof FeatureError) Object.assign(status[f.id], err.extra);
     }
   }
   for (const [id, f] of fixed) if (status[id]?.ok) status[id].fixed = f;
   return { bodies, status, curves };
+}
+
+// ---------- failures that point at their cause ----------
+/** A feature error that carries what caused it (status.cause), so the editor can highlight it. */
+export class FeatureError extends Error {
+  constructor(message, extra) {
+    super(message);
+    this.extra = extra;
+  }
+}
+
+const fmtMM = (v) => `${+v.toFixed(v < 1 ? 3 : 2)} mm`;
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+
+/** Fillet or chamfer `sel` edges at size r; the new shape, or null when OpenCascade fails or breaks the part. */
+function tryRound(shape, sel, r, type, lenientMax) {
+  let res;
+  try {
+    const cfg = (e) => (sel.some((s) => s.isSame(e)) ? r : null);
+    res = type === 'fillet' ? shape.fillet(cfg) : shape.chamfer(cfg);
+  } catch {
+    return null;
+  }
+  if (isValidShape(res) || !isValidShape(shape)) return res;
+  if (lenientMax != null && isValidShape(res, false)) {
+    let dv = Infinity;
+    try { dv = Math.abs(R.measureVolume(res) - R.measureVolume(shape)); } catch { /* not a solid */ }
+    if (dv <= lenientMax) return res;
+  }
+  return null;
+}
+
+/** Round down to two significant digits (0.734 -> 0.73, 12.6 -> 12). */
+const roundDown = (v) => {
+  const k = 10 ** (Math.floor(Math.log10(v)) - 1);
+  return Math.floor(v / k + 1e-9) * k;
+};
+
+/** Close to the largest size below `size` that works (two significant digits), or 0 when 10% of it fails too. */
+function largestThatWorks(size, attempt, steps = 4) {
+  let fail = size, ok = 0;
+  for (const k of [0.5, 0.25, 0.1]) {
+    if (attempt(size * k)) { ok = size * k; break; }
+    fail = size * k;
+  }
+  if (!ok) return 0;
+  for (let i = 0; i < steps; i++) {
+    const mid = (ok + fail) / 2;
+    if (attempt(mid)) ok = mid;
+    else fail = mid;
+  }
+  const nice = roundDown(ok);
+  return nice > 0 && nice < size ? +nice.toPrecision(2) : +ok.toPrecision(3);
+}
+
+const MAX_EDGE_TRIALS = 40;
+/** Diagnosing tries the feature many times; stop looking after this long (ms). */
+const DIAGNOSE_BUDGET = 4000;
+
+/**
+ * Diagnoses are remembered: a failing feature stays failing while the user edits later features, and
+ * each rebuild would otherwise pay for the search again. Keyed by the feature and the part's geometry.
+ */
+const diagnoses = new Map();
+function memoDiagnosis(f, body, make) {
+  let key;
+  try {
+    const bb = body.shape.boundingBox.bounds.flat().map((v) => v.toFixed(4)).join(',');
+    key = `${JSON.stringify(f)}|${body.id}|${body.shape.faces.length}|${body.shape.edges.length}|${bb}`;
+  } catch {
+    return make();
+  }
+  const hit = diagnoses.get(key);
+  if (hit) return new FeatureError(hit.message, structuredClone(hit.extra));
+  const err = make();
+  diagnoses.set(key, { message: err.message, extra: structuredClone(err.extra) });
+  if (diagnoses.size > 40) diagnoses.delete(diagnoses.keys().next().value);
+  return err;
+}
+
+/**
+ * A fillet / chamfer failed: find which edges fail on their own, and how big each can be.
+ * status.cause = {edges: [{b, e, max}], size, combined}. max = largest size tried that works (0 = none).
+ */
+function roundFailure(f, body, idxs, sel, r, lenientMax) {
+  const what = f.type === 'fillet' ? 'Fillet' : 'Chamfer';
+  const word = f.type === 'fillet' ? 'radius' : 'size';
+  if (sel.length > MAX_EDGE_TRIALS) {
+    const max = largestThatWorks(r, (x) => tryRound(body.shape, sel, x, f.type, lenientMax));
+    return new FeatureError(
+      `${what} fails at ${fmtMM(r)} on these ${sel.length} edges.${max ? ` It works at ${fmtMM(max)}.` : ''} Pick fewer edges at a time to find the ones that fail.`,
+      { cause: { edges: [], size: r, max } },
+    );
+  }
+  const deadline = Date.now() + DIAGNOSE_BUDGET;
+  const bad = [];
+  let untested = 0;
+  sel.forEach((edge, k) => {
+    if (sel.length > 1 && Date.now() > deadline) return void untested++;
+    if (sel.length > 1 && tryRound(body.shape, [edge], r, f.type, lenientMax)) return;
+    bad.push({ b: body.id, e: idxs[k], max: 0 });
+  });
+  if (!bad.length && !untested) {
+    // each edge works alone: they clash where they meet or run into each other
+    const max = largestThatWorks(r, (x) => tryRound(body.shape, sel, x, f.type, lenientMax), 2);
+    return new FeatureError(
+      `${what} fails where these edges meet: each one works on its own at ${fmtMM(r)}, but not together.${max ? ` Together they work at ${fmtMM(max)}.` : ''} Try a smaller ${word}, or round them in two ${what.toLowerCase()}s.`,
+      { cause: { edges: idxs.map((e) => ({ b: body.id, e })), size: r, max, combined: true } },
+    );
+  }
+  // one size search for the failing edges together (per edge when there is only one)
+  const badSel = bad.map((x) => sel[idxs.indexOf(x.e)]);
+  const max = bad.length ? largestThatWorks(r, (x) => tryRound(body.shape, badSel, x, f.type, lenientMax), bad.length === 1 ? 4 : 2) : 0;
+  for (const x of bad) x.max = max;
+  const head = sel.length === 1 ? `${what} fails on this edge at ${fmtMM(r)}.` : `${what} fails on ${bad.length} of ${sel.length} edges (shown in red)${untested ? `; ${untested} more not checked` : ''}.`;
+  const them = bad.length === 1 ? 'it' : 'them';
+  const tail = max
+    ? `${bad.length === 1 ? 'It works' : 'They work'} at ${fmtMM(max)}${bad.length > 1 ? ' or less' : ''}: the faces next to ${them} are too small for ${fmtMM(r)}.`
+    : `${bad.length === 1 ? 'It fails' : 'They fail'} even at ${fmtMM(r * 0.1)}, often because of tiny faces or gaps nearby: leave ${them} out.`;
+  return new FeatureError(`${head} ${bad.length ? tail : ''}`.trim(), { cause: { edges: bad, size: r, max } });
+}
+
+/** Shell, or null when OpenCascade fails or breaks the part. */
+function tryShell(shape, sel, t, outward) {
+  let res;
+  try {
+    // Replicad only calls filter.find(shape); hand it the picked faces directly.
+    res = shape.shell({ thickness: outward ? t : -t, filter: { find: () => sel } });
+  } catch {
+    return null;
+  }
+  return isValidShape(res) || !isValidShape(shape) ? res : null;
+}
+
+/** Radius of curvature of a round face (cylinder, sphere, torus tube), or null. */
+function bendRadius(face) {
+  const oc = R.getOC();
+  const ad = new oc.BRepAdaptor_Surface(face.wrapped, true);
+  try {
+    const t = ad.GetType(), T = oc.GeomAbs_SurfaceType;
+    const take = (o, get) => { try { return get(o); } finally { o.delete(); } };
+    if (t === T.GeomAbs_Cylinder) return take(ad.Cylinder(), (c) => c.Radius());
+    if (t === T.GeomAbs_Sphere) return take(ad.Sphere(), (c) => c.Radius());
+    if (t === T.GeomAbs_Torus) return take(ad.Torus(), (c) => c.MinorRadius());
+  } catch { /* not readable */ } finally { ad.delete(); }
+  return null;
+}
+
+/**
+ * A shell failed: point at faces a wall this thick cannot follow (rounds tighter than the wall, slivers),
+ * and find a thickness that works. status.cause = {faces: [{b, f, r?}], size, max}.
+ */
+function shellFailure(f, body, idxs, t) {
+  const removed = new Set(idxs);
+  const faces = body.shape.faces;
+  const picked = idxs.map((i) => faces[i]);
+  const max = largestThatWorks(t, (x) => tryShell(body.shape, picked, x, f.outward));
+  const other = tryShell(body.shape, picked, t, !f.outward);
+  // rounds no wider than the wall only explain the failure when a thinner wall gets past them
+  const tight = [], tiny = [];
+  faces.forEach((face, i) => {
+    if (removed.has(i)) return;
+    const r = bendRadius(face);
+    if (r != null && r <= t * 1.001) {
+      if (max && r > max) tight.push({ b: body.id, f: i, r });
+      return;
+    }
+    let a = Infinity;
+    try { a = R.measureArea(face); } catch { /* no area */ }
+    if (a < t * t * 0.25) tiny.push({ b: body.id, f: i });
+  });
+  const parts = [`Shell fails at ${fmtMM(t)}.`];
+  if (tight.length) {
+    const rmin = Math.min(...tight.map((x) => x.r));
+    parts.push(`Likely cause: ${plural(tight.length, 'rounded face')} (red) ${tight.length === 1 ? 'has' : 'have'} a radius no bigger than the wall (smallest ${fmtMM(rmin)}), which OpenCascade often cannot offset.`);
+  }
+  if (tiny.length) parts.push(`${plural(tiny.length, 'very small face')} (red) may ${tight.length ? 'also ' : ''}get in the way.`);
+  if (!max) parts.push(`Even a ${fmtMM(t * 0.1)} wall fails, so the cause is likely in the part itself, such as tiny gaps or overlapping faces from an export.`);
+  else if (!tight.length && !tiny.length) parts.push('No face stands out as the cause.');
+  const fixes = [];
+  if (max) fixes.push(`a ${fmtMM(max)} wall works`);
+  if (other) fixes.push(`shelling ${f.outward ? 'inward' : 'outward'} works at ${fmtMM(t)}`);
+  if (tight.length && !f.outward && !body.id.includes(':')) fixes.push('shell before the small fillets');
+  if (fixes.length) parts.push(fixes.join(', or ').replace(/^./, (c) => c.toUpperCase()) + '.');
+  return new FeatureError(parts.join(' '), { cause: { faces: [...tight, ...tiny], size: t, max, flip: !!other } });
 }
 
 // ---------- result check ----------

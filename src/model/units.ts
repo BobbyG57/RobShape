@@ -67,6 +67,9 @@ export function formatLength(mm: number, unit: LengthUnit = current): string {
 }
 
 /** A length (mm) with its unit, for labels: `12.5 mm`, `1.25"`, `3' 6"`. `dp` overrides the decimals. */
+/** Kernel messages give sizes in mm ("works at 0.98 mm"); show them in the document's units. */
+export const inUnits = (msg?: string) => msg?.replace(/(\d+(?:\.\d+)?) mm\b/g, (_m, v: string) => showLength(Number(v)));
+
 export function showLength(mm: number, unit: LengthUnit = current, dp?: number): string {
   if (!Number.isFinite(mm)) return String(mm);
   if (unit === 'ft') return feetInches(mm, dp);

@@ -11,7 +11,8 @@
     "test:kernel": "node scripts/kernel-test.mjs",
     "test:refs": "node scripts/refs-test.mjs",
     "rs": "tsx scripts/rs.ts",
-    "test:commands": "tsx scripts/commands-test.ts"
+    "test:commands": "tsx scripts/commands-test.ts",
+    "test:failures": "node scripts/failures-test.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",

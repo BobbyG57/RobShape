@@ -215,6 +215,9 @@ input, select { font: inherit; color: inherit; }
 .fd-field input[type=text] { height: 28px; border: 1px solid var(--rs-border); border-radius: var(--rs-radius); padding: 0 6px; background: white; width: 100%; }
 .fd-field input[type=text]:focus, .fd-field select:focus { border-color: var(--rs-primary); outline: none; }
 .fd-note.error { color: var(--rs-danger); background: #fdecec; }
+.fd-fixes { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.fd-fixes button { font: inherit; color: var(--rs-text); background: #fff; border: 1px solid #f3b8b8; border-radius: var(--rs-radius); padding: 2px 8px; cursor: pointer; }
+.fd-fixes button:hover { border-color: var(--rs-danger); }
 .fd-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .fd-pick { display: flex; flex-direction: column; align-items: stretch; gap: 2px; text-align: left; padding: 6px 8px; border: 1px dashed var(--rs-blue-300); border-radius: var(--rs-radius); font-size: 12px; color: var(--rs-gray-700); }
 .fd-pick .v { color: var(--rs-blue-700); font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

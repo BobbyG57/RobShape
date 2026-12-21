@@ -4,6 +4,7 @@ import type { FeatureStatus } from '../kernel/types';
 import { endIndex, sketchUsed, type PartStudio } from '../model/document';
 import type { PlaneName } from '../viewer/Viewer';
 import { Filter, Section } from '../ui/ListParts';
+import { inUnits } from '../model/units';
 
 interface Props {
   ps: PartStudio;
@@ -69,7 +70,7 @@ export function FeatureList(p: Props) {
     if (i === end) rows.push(rollbackBar);
     if (!match(f.name)) return;
     const st = p.status[f.id];
-    const err = st && !st.ok ? st.error : '';
+    const err = st && !st.ok ? inUnits(st.error) ?? '' : '';
     const warn = st?.ok ? st.warning : '';
     const used = f.type === 'sketch' && sketchUsed(p.ps.features, f.id);
     rows.push(

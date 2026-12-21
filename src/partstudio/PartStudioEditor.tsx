@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import * as THREE from 'three';
 import { kernel } from '../kernel/client';
 import { storeStepBytes } from '../model/store';
-import type { MeshPart, RebuildResult } from '../kernel/types';
+import type { FailureCause, MeshPart, RebuildResult } from '../kernel/types';
 import {
   endIndex,
   nextName,
@@ -21,7 +21,7 @@ import {
 import type { PlaneName, Viewer } from '../viewer/Viewer';
 import { COLORS } from '../viewer/Viewer';
 import { buildPartObject, faceGeometry, faceOfTriangle } from '../viewer/meshObject';
-import { getUnits, niceDefault, showLength, useUnits } from '../model/units';
+import { getUnits, inUnits, niceDefault, showLength, useUnits } from '../model/units';
 import { DialogFrame, LengthField, NumberField, Segmented, Toolbar, type ToolDef } from '../ui/Toolbar';
 import { ContextMenu, useContextMenu, type MenuItem } from '../ui/ContextMenu';
 import { icons, type IconName } from '../components/icons';
@@ -38,6 +38,8 @@ export const FEATURE_LABEL: Record<FeatureType, string> = FEATURE_TITLE;
 const PICKS_GEOMETRY = new Set<FeatureType>(['fillet', 'chamfer', 'shell', 'moveFace', 'boolean', 'draft', 'split']);
 const MOVABLE = ['PLANE', 'CYLINDRE'];
 const DRAFT_FIXED_COLOR = 0xe0a100;
+/** edges and faces that make a feature fail */
+const FAIL_COLOR = 0xd93025;
 const PLANE_OF_NAME: Record<PlaneName, PlaneId> = { Top: 'XY', Front: 'XZ', Right: 'YZ' };
 
 interface Editing {
@@ -62,6 +64,28 @@ interface StartSeed {
   helix?: { edge?: EdgeRef; face?: FaceRef };
   parts?: string[];
 }
+/** One-click fixes for a failed fillet, chamfer or shell, from what the kernel found (status.cause). */
+function quickFixes(draft: Feature, cause: FailureCause | undefined, upd: (patch: Partial<Feature>) => void) {
+  if (!cause) return undefined;
+  const fixes: { label: string; onClick: () => void }[] = [];
+  const size = (mm: number) => showLength(mm, getUnits());
+  if (draft.type === 'fillet' || draft.type === 'chamfer') {
+    const word = draft.type === 'fillet' ? 'radius' : 'size';
+    const bad = cause.edges ?? [];
+    const fits = cause.combined ? [] : bad.filter((x) => x.max > 0);
+    const max = cause.max || (fits.length === bad.length && fits.length ? Math.min(...fits.map((x) => x.max)) : 0);
+    if (max) fixes.push({ label: `Use ${word} ${size(max)}`, onClick: () => upd({ radius: max }) });
+    if (!cause.combined && bad.length && bad.length < draft.edges.length) {
+      const drop = new Set(bad.map((x) => x.b + ':' + x.e));
+      fixes.push({ label: `Leave out the red edge${bad.length > 1 ? 's' : ''}`, onClick: () => upd({ edges: draft.edges.filter((r) => !drop.has(r.b + ':' + r.e)) }) });
+    }
+  } else if (draft.type === 'shell') {
+    if (cause.max) fixes.push({ label: `Use wall ${size(cause.max)}`, onClick: () => upd({ thickness: cause.max }) });
+    if (cause.flip) fixes.push({ label: `Shell ${draft.outward ? 'inward' : 'outward'}`, onClick: () => upd({ outward: !draft.outward }) });
+  }
+  return fixes;
+}
+
 const selKey = (s: PlaneSel | null) => (s ? `${s.plane ?? ''}|${s.planeRef ?? ''}|${s.face ? s.face.b + ':' + s.face.f : ''}` : '');
 
 interface Props {
@@ -298,14 +322,39 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       : editing?.draft.type === 'helix' && editing.draft.ref.edge
         ? [editing.draft.ref.edge]
         : null;
+  // what made the feature being edited fail (kernel roundFailure / shellFailure), drawn in red
+  const failCause = editing && PICKS_GEOMETRY.has(editing.draft.type) ? preview?.status[editing.draft.id]?.cause : undefined;
+  const causeKey = JSON.stringify(failCause ?? null);
   useEffect(() => {
     const set = new Set((pickedEdges ?? []).map((r) => r.b + ':' + r.e));
+    const bad = new Set((failCause?.edges ?? []).map((r) => r.b + ':' + r.e));
     for (const o of objects)
       o.object.traverse((c) => {
         if (c.userData.edgeIndex === undefined) return;
-        ((c as THREE.LineSegments).material as THREE.LineBasicMaterial).color.setHex(set.has(o.id + ':' + c.userData.edgeIndex) ? COLORS.select : COLORS.edge);
+        const key = o.id + ':' + c.userData.edgeIndex;
+        ((c as THREE.LineSegments).material as THREE.LineBasicMaterial).color.setHex(bad.has(key) ? FAIL_COLOR : set.has(key) ? COLORS.select : COLORS.edge);
       });
-  }, [objects, pickedEdges]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [objects, pickedEdges, causeKey]);
+  // faces behind a failed shell, in red over the model
+  useEffect(() => {
+    if (!failCause?.faces?.length) return;
+    const g = new THREE.Group();
+    const mat = new THREE.MeshBasicMaterial({ color: FAIL_COLOR, transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthTest: false });
+    for (const r of failCause.faces) {
+      const part = objects.find((o) => o.id === r.b)?.part;
+      const geo = part && faceGeometry(part, r.f);
+      if (geo) g.add(new THREE.Mesh(geo, mat));
+    }
+    g.renderOrder = 4;
+    viewer.overlay.add(g);
+    return () => {
+      viewer.overlay.remove(g);
+      g.traverse((c) => (c as THREE.Mesh).geometry?.dispose());
+      mat.dispose();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewer, objects, causeKey]);
 
   // picked faces as an overlay: shell and draft faces, helix and split faces in the selection colour,
   // the draft's fixed face in amber
@@ -1323,7 +1372,8 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
         onOk={accept}
         onCancel={cancel}
         busy={building && !PICKS_GEOMETRY.has(draft.type)}
-        error={status && !status.ok ? status.error : undefined}
+        error={status && !status.ok ? inUnits(status.error) : undefined}
+        fixes={status && !status.ok ? quickFixes(draft, status.cause, upd) : undefined}
       >
         {body}
       </DialogFrame>
@@ -1602,8 +1652,16 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
                   Sketching <b>{editing.draft.name}</b> on {sketchPlaneLabel(editing.draft, build.features, partName)}
                 </span>
                 {skStatus && (
-                  <span className={'sk-status' + (skStatus.dof === 0 ? ' ok' : '')} title="Blue geometry can still move; black is fully defined">
-                    {skStatus.dof === 0 ? 'Fully defined' : `Under defined (${skStatus.dof} free)`}
+                  <span
+                    className={'sk-status' + (skStatus.conflicts ? ' bad' : skStatus.dof === 0 ? ' ok' : '')}
+                    title={skStatus.conflicts ? 'The red constraints and dimensions cannot all hold: delete one, or undo' : 'Blue geometry can still move; black is fully defined'}
+                  >
+                    {skStatus.conflicts ? `Over defined: ${skStatus.conflicts} in conflict` : skStatus.dof === 0 ? 'Fully defined' : `Under defined (${skStatus.dof} free)`}
+                    {skStatus.fix && (
+                      <button className="fix" onClick={(e) => { sketcher.current?.removeItem(skStatus.fix!.id); e.currentTarget.blur(); }}>
+                        Delete {skStatus.fix.label}
+                      </button>
+                    )}
                     {skStatus.selected > 0 && <span className="sel">{skStatus.selected} selected</span>}
                   </span>
                 )}

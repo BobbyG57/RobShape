@@ -13,7 +13,7 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import type { PtRef, SketchConstraint, SketchEntity, Vec2 } from '../model/document';
 import type { Viewer } from '../viewer/Viewer';
 import { COLORS as VIEW_COLORS } from '../viewer/Viewer';
-import { ORIGIN, analyzeDof, coincidentGroup, entityRefs, point, pruneConstraints, rectLines, refKey, sameRef, solve, upgradeSketch } from './solver';
+import { ORIGIN, analyzeDof, dimItem, findConflicts, withoutItem, type Conflicts, coincidentGroup, entityRefs, point, pruneConstraints, rectLines, refKey, sameRef, solve, upgradeSketch } from './solver';
 import { arcInfo, inSweep, sampleEntity } from '../kernel/sketchGeom.js';
 import * as ops from './sketchOps';
 import { formatLength, getUnits, MM_PER, niceDefault, parseLength, parseNumber, showLength, subscribeUnits } from '../model/units';
@@ -22,7 +22,7 @@ export type SketchTool =
   | 'select' | 'line' | 'midline' | 'rect' | 'circle' | 'arc' | 'tarc' | 'spline' | 'polygon'
   | 'dim' | 'trim' | 'fillet' | 'mirror' | 'use' | 'con';
 
-export const SKETCH_COLORS = { sketch: 0x2b6fdb, construction: 0x7a8594, hover: 0x9dbdf3, select: 0xe0a100, node: 0x1b2a3d, plane: 0x2b6fdb, dim: 0x26364a, defined: 0x111a26, selectLine: 0xc77d00 };
+export const SKETCH_COLORS = { sketch: 0x2b6fdb, construction: 0x7a8594, hover: 0x9dbdf3, select: 0xe0a100, node: 0x1b2a3d, plane: 0x2b6fdb, dim: 0x26364a, defined: 0x111a26, selectLine: 0xc77d00, conflict: 0xd93025 };
 
 /** Sketch line weights in screen pixels (WebGL's own lines are always 1 px, so these are Line2 "fat" lines). */
 export const SKETCH_WEIGHT = { line: 2.25, construction: 1.5, preview: 1.75, faint: 1.5 };
@@ -147,6 +147,10 @@ export interface SketcherCallbacks {
 
 export interface SketchStatus {
   dof: number;
+  /** over defined: how many constraints and dimensions conflict (drawn red) */
+  conflicts: number;
+  /** the newest conflicting item whose deletion fixes the sketch, and its name for a button */
+  fix?: { id: string; label: string };
   selected: number;
   /** sides of the inscribed polygon tool */
   sides: number;
@@ -176,6 +180,7 @@ export class Sketcher {
   private hoverEdge: THREE.LineSegments | null = null;
   private drag: Drag | null = null;
   private dof: { dof: number; free: Set<string> } = { dof: 0, free: new Set() };
+  private conflict: Conflicts = { items: [], entities: new Set(), fixes: [] };
   private showConstraints = true;
   private boxEl: HTMLDivElement;
   private hover: string | null = null;
@@ -370,11 +375,52 @@ export class Sketcher {
 
   private analyze() {
     this.dof = analyzeDof(structuredClone(this.ents), this.cons);
+    this.conflict = findConflicts(this.ents, this.cons);
+    // offer to delete what was just added or changed first, like undoing the last step
+    const now = this.itemValues();
+    const touched = [...now].filter(([k, v]) => this.lastValues.get(k) !== v).map(([k]) => k);
+    if (touched.length) this.lastTouched = touched;
+    this.lastValues = now;
+    const recent = this.conflict.fixes.filter((id) => this.lastTouched.includes(id));
+    this.conflict.fixes = [...recent, ...this.conflict.fixes.filter((id) => !recent.includes(id))];
     this.status();
   }
 
+  private lastValues = new Map<string, string>();
+  private lastTouched: string[] = [];
+  /** every constraint and driving dimension with its value, to see which one an edit added or changed */
+  private itemValues() {
+    const m = new Map<string, string>();
+    for (const c of this.cons) m.set(c.id, c.t === 'angle' ? String(c.v) : c.t);
+    for (const e of this.ents) {
+      const v = e.d ?? e.dd ?? e.dr;
+      if (v) m.set(dimItem(e.id), String(v) + (e.dMode ?? ''));
+    }
+    return m;
+  }
+
+  /** Name of a constraint or dimension, for the "Delete ..." button. */
+  private itemLabel(id: string) {
+    if (id.startsWith('dim:')) {
+      const e = this.ents.find((x) => x.id === id.slice(4));
+      return e ? 'dimension ' + (e.t === 'circle' ? '⌀' + dimText(e.dd!) : e.t === 'arc' ? 'R' + dimText(e.dr!) : dimText(e.d!)) : 'dimension';
+    }
+    const c = this.cons.find((x) => x.id === id);
+    return !c ? 'constraint' : c.t === 'angle' ? `angle ${fmt(c.v)}°` : CON_TITLE[c.t] ?? c.t;
+  }
+
+  /** Delete one constraint or driving dimension (from the over-defined banner). */
+  removeItem(id: string) {
+    const r = withoutItem(this.ents, this.cons, id);
+    this.cons = r.cons;
+    this.selected.delete(id);
+    solve(this.ents, this.cons);
+    this.changed(true);
+  }
+
   private status() {
-    this.cb.onStatus?.({ dof: this.dof.dof, selected: this.ents.filter((e) => this.selected.has(e.id)).length + this.selPts.size, sides: this.sides });
+    const fix = this.conflict.fixes[0];
+    this.cb.onStatus?.({ dof: this.dof.dof, conflicts: this.conflict.items.length, fix: fix ? { id: fix, label: this.itemLabel(fix) } : undefined, selected: this.ents.filter((e) => this.selected.has(e.id)).length + this.selPts.size, sides: this.sides });
   }
 
   /**
@@ -1008,7 +1054,7 @@ export class Sketcher {
     for (const e of this.ents) {
       // Onshape's rule: blue while an entity can still move, black once constraints and dimensions fix it
       const defined = !this.dof.free.has(e.id);
-      const base = defined ? SKETCH_COLORS.defined : e.construction ? SKETCH_COLORS.construction : SKETCH_COLORS.sketch;
+      const base = this.conflict.entities.has(e.id) ? SKETCH_COLORS.conflict : defined ? SKETCH_COLORS.defined : e.construction ? SKETCH_COLORS.construction : SKETCH_COLORS.sketch;
       const sel = this.selected.has(e.id) || this.dimFirst === e.id, hov = this.hover === e.id;
       if (sel || hov) {
         // a soft wide halo under the line makes selection and preselection easy to see
@@ -1216,7 +1262,7 @@ export class Sketcher {
       const g = this.dimGeometry(e);
       if (!g) continue;
       const b = document.createElement('button');
-      b.className = 'sk-dim';
+      b.className = 'sk-dim' + (this.conflict.items.includes(dimItem(e.id)) ? ' bad' : '');
       b.textContent = e.t === 'circle' ? '⌀' + dimText(e.dd!) : e.t === 'arc' ? 'R' + dimText(e.dr!) : dimText(e.d!);
       b.title = 'Drag to place, click to edit';
       b.addEventListener('pointerdown', (ev) => this.startDimDrag(e, ev));
@@ -1228,7 +1274,7 @@ export class Sketcher {
       const g = this.angleGeometry(c);
       if (!g) continue;
       const b = document.createElement('button');
-      b.className = 'sk-dim';
+      b.className = 'sk-dim' + (this.conflict.items.includes(c.id) ? ' bad' : '');
       b.textContent = fmt(c.v) + '°';
       b.title = 'Drag to place (the corner you drop it in is the angle measured), click to edit';
       b.addEventListener('pointerdown', (ev) => this.startAngleDrag(c, ev));
@@ -1284,7 +1330,7 @@ export class Sketcher {
     const n = stack.get(key) ?? 0;
     stack.set(key, n + 1);
     const b = document.createElement('button');
-    b.className = 'sk-con' + (this.selected.has(c.id) ? ' on' : '');
+    b.className = 'sk-con' + (this.selected.has(c.id) ? ' on' : '') + (this.conflict.items.includes(c.id) ? ' bad' : '');
     b.innerHTML = ICONS[c.t];
     b.title = CON_TITLE[c.t] + ' (click, then Delete to remove)';
     b.addEventListener('pointerdown', (ev) => ev.stopPropagation());

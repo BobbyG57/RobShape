@@ -74,6 +74,23 @@ export interface FeatureStatus {
   fixed?: Feature;
   /** how many picked faces or edges could not be found any more ("Missing item") */
   missing?: number;
+  /** a failed fillet / chamfer / shell: what caused it (shown in red) and sizes that work; see kernel.js roundFailure */
+  cause?: FailureCause;
+}
+
+export interface FailureCause {
+  /** the size that failed (radius, chamfer distance or wall), mm */
+  size: number;
+  /** largest size found to work for all picks, mm (0 = none) */
+  max?: number;
+  /** edges that fail: max = largest size that works on that edge alone (0 = none) */
+  edges?: { b: string; e: number; max: number }[];
+  /** faces behind a failed shell; r = radius of a rounded face */
+  faces?: { b: string; f: number; r?: number }[];
+  /** fillet: each edge works alone, not together */
+  combined?: boolean;
+  /** shell: the other direction works */
+  flip?: boolean;
 }
 
 /** A curve feature (helix), meshed as a line list. */

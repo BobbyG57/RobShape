@@ -1,0 +1,48 @@
+// Checks the command registry without the geometry kernel: npm run test:commands
+import { COMMANDS, runCommand, searchCommands, CommandError } from '../src/commands/commands';
+import { blankDocument } from '../src/model/library';
+import type { PartStudio } from '../src/model/document';
+
+let failures = 0;
+const check = (name: string, ok: boolean, extra = '') => {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${extra ? `  (${extra})` : ''}`);
+  if (!ok) failures++;
+};
+const throws = (fn: () => unknown, re: RegExp) => {
+  try { fn(); return false; } catch (e) { return e instanceof CommandError && re.test(e.message); }
+};
+
+const ids = new Set<string>();
+for (const c of COMMANDS) {
+  check(`${c.id} has a title, group and description`, !!(c.title && c.group && c.doc));
+  check(`${c.id} is unique`, !ids.has(c.id));
+  ids.add(c.id);
+}
+const keys = COMMANDS.filter((c) => c.shortcut).map((c) => c.shortcut);
+check('shortcuts are unique', new Set(keys).size === keys.length, keys.join(' '));
+check('search "bevel" finds Chamfer first', searchCommands('bevel')[0]?.id === 'part.chamfer');
+check('search "pocket" finds Extrude', searchCommands('pocket')[0]?.id === 'part.extrude');
+
+let doc = blankDocument('Test');
+doc = runCommand(doc, 'part.sketch', { plane: 'Front', ents: [{ t: 'rect', p: [[0, 0], [2, 1]] }] }).doc;
+const r = runCommand(doc, 'part.extrude', { depth: '1 in' });
+doc = r.doc;
+const ps = () => doc.tabs.find((t) => t.kind === 'partStudio') as PartStudio;
+const ex = ps().features.find((f) => f.id === r.created?.id) as unknown as { depth: number; sketch: string };
+check('extrude takes unit strings', Math.abs(ex.depth - 25.4) < 1e-9, String(ex.depth));
+check('extrude picks the last sketch', ex.sketch === ps().features[0].id);
+doc = runCommand(doc, 'part.edit', { feature: 'Extrude 1', set: { depth: 40 } }).doc;
+check('part.edit changes the depth', (ps().features[1] as unknown as { depth: number }).depth === 40);
+doc = runCommand(doc, 'part.rollback', { to: 'Sketch 1' }).doc;
+const s2 = runCommand(doc, 'part.sketch', { plane: 'Top', ents: [{ t: 'circle', c: [0, 0], r: 3 }] });
+check('new features go in at the rollback bar', ps().features.length === 2 && s2.doc.tabs.some((t) => t.kind === 'partStudio' && t.features[1].id === s2.created?.id));
+check('unknown inputs are refused', throws(() => runCommand(doc, 'part.extrude', { depth: 3, revrse: true }), /no input "revrse"/));
+check('missing inputs are refused', throws(() => runCommand(doc, 'part.fillet', { radius: 2 }), /needs edges/));
+check('unknown parts are refused', throws(() => runCommand(doc, 'part.fillet', { edges: [{ part: 'Part 7', edge: 1 }], radius: 2 }), /No part "Part 7"/));
+check('known part names resolve', runCommand(doc, 'part.fillet', { edges: [{ part: 'Part 1', edge: 1 }], radius: 2 }, [{ tab: ps().id, id: 'body1', name: 'Part 1' }]).doc.tabs.some((t) => t.kind === 'partStudio' && t.features.some((f) => JSON.stringify(f).includes('"b":"body1"'))));
+check('bad units are refused', throws(() => runCommand(doc, 'doc.units', { units: 'cubits' }), /must be one of/));
+doc = runCommand(doc, 'tab.addAssembly', {}).doc;
+check('tab.addAssembly adds a tab', doc.tabs.filter((t) => t.kind === 'assembly').length === 2);
+
+console.log(failures ? `\n${failures} failed` : '\nall passed');
+process.exit(failures ? 1 : 0);

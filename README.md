@@ -87,6 +87,26 @@ Versions: click **Main** next to the document name to create a named version (a 
 
 Features point at faces and edges as `{b: part, f|e: index, s: signature}`. OpenCascade renumbers faces and edges on every rebuild, so before each feature replays `src/kernel/refs.js` checks each reference's signature (kind, position in mm and within the part's box, direction or normal, neighbouring face normals, size) against the current part and re-finds it when the number moved. A reference with no clear match fails the feature with "Missing item" instead of using the wrong edge. Re-found references come back in `status[id].fixed` and the Part Studio editor writes them into the document (`applyRefFixes` in `src/partstudio/linked.ts`). Older references without a signature keep their index and are signed on their first rebuild.
 
+## Commands (for scripts and Claude)
+
+Every modeling tool is a named command in `src/commands/commands.ts` (`part.extrude`, `part.fillet`, `asm.mate`, `tab.rename`, ...) with typed inputs, aliases (bevel finds Chamfer) and its keyboard shortcut. The toolbar labels, icons and Shift+letter keys come from this list, and the same commands run three ways:
+
+- In the app: open the browser console and use `robshape.help()`, `robshape.search('bevel')`, `robshape.run('part.extrude', {depth: '1 in'})`. Each run is one undo step.
+- Headless, on a `.robshape` file, with the real geometry kernel:
+
+```bash
+npm run rs -- help                                    # every command and its inputs
+npm run rs -- new bracket.robshape "Bracket"
+npm run rs -- run bracket.robshape part.sketch '{"plane":"Top","ents":[{"t":"rect","p":[[0,0],[40,20]]}]}'
+npm run rs -- run bracket.robshape part.extrude '{"depth":10}'
+npm run rs -- inspect bracket.robshape --geometry      # features, parts, every face and edge with its number
+npm run rs -- run bracket.robshape part.fillet '{"edges":[{"part":"Part 1","edge":3}],"radius":3}'
+npm run rs -- run bracket.robshape part.edit '{"feature":"Extrude 1","set":{"depth":"1 in"}}'
+npm run rs -- step bracket.robshape bracket.step
+```
+
+`run` rebuilds, prints each feature's status and saves the stable references. Lengths are mm numbers or unit strings ("1 in", "3/8\""). New commands go in `COMMANDS`; `npm run test:commands` checks the registry.
+
 ## Layout
 
 | Folder | What lives there |

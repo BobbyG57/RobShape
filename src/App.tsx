@@ -18,6 +18,7 @@ import {
 import { useHistory } from './model/history';
 import { DOC_FILE_ACCEPT, downloadDocFile, openDocFile } from './model/docFile';
 import { scheduleBackup } from './model/backup';
+import { COMMANDS, describeCommands, runCommand, searchCommands } from './commands/commands';
 import { blankDocument, createDoc, loadDoc, loadLibrary, markOpened, saveDoc, setThumb } from './model/library';
 import { Home } from './home/Home';
 import { rememberUnits, setUnits } from './model/units';
@@ -227,6 +228,31 @@ function Workspace({ docId, initial, onHome, onOpenDoc }: WorkspaceProps) {
   // ---- importing: STEP files and Onshape exports become new tabs ----
   const docRef = useRef(doc);
   docRef.current = doc;
+  const partsRef = useRef(parts);
+  partsRef.current = parts;
+
+  // The command layer in the browser console, for scripting and for Claude driving the app:
+  //   robshape.help()  robshape.search('bevel')  robshape.run('part.extrude', {depth: 25})  robshape.doc()
+  // Each run is one undo step. Commands chain without waiting for a render (`latest`).
+  const latest = useRef<RsDocument | null>(null);
+  useEffect(() => { latest.current = null; }, [doc]);
+  useEffect(() => {
+    const api = {
+      help: () => describeCommands(),
+      commands: () => COMMANDS.map(({ run: _run, ...c }) => c),
+      search: (q: string) => searchCommands(q).map((c) => `${c.id}  ${c.title}`),
+      doc: () => structuredClone(latest.current ?? docRef.current),
+      run: (id: string, args: Record<string, unknown> = {}) => {
+        const names = [...partsRef.current.byKey.values()].flatMap((p) => (p.source.kind === 'studio' ? [{ tab: p.source.tab, id: p.source.part, name: p.name }] : []));
+        const res = runCommand(latest.current ?? docRef.current, id, args, names);
+        latest.current = res.doc;
+        commit(() => res.doc);
+        return res.created ?? { ok: true };
+      },
+    };
+    (window as unknown as { robshape?: typeof api }).robshape = api;
+    return () => { delete (window as unknown as { robshape?: typeof api }).robshape; };
+  }, [commit]);
   const importFiles = async (files: File[], dropBlankTabs = false) => {
     setOnshapeHelp(false);
     for (const file of files) {

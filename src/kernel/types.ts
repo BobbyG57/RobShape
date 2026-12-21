@@ -1,4 +1,4 @@
-import type { SketchEntity } from '../model/document';
+import type { Feature, SketchEntity } from '../model/document';
 
 /** A mate connector candidate: a local frame in part coordinates (mm, Z up). */
 export interface Connector {
@@ -70,6 +70,10 @@ export interface FeatureStatus {
   warning?: string;
   /** sketches: current geometry of converted (U) entities, re-projected from the model; null = edge gone */
   projected?: Record<string, Pick<SketchEntity, 't' | 'p' | 'c' | 'r' | 'pts'> | null>;
+  /** the feature with its face/edge references re-found on the current model (new indices, signatures); see kernel/refs.js */
+  fixed?: Feature;
+  /** how many picked faces or edges could not be found any more ("Missing item") */
+  missing?: number;
 }
 
 /** A curve feature (helix), meshed as a line list. */

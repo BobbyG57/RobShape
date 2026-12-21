@@ -72,6 +72,7 @@ Part features in short:
 npm install
 npm run dev           # local dev server
 npm run build         # type check + production build to dist/
+npm run test:refs     # stable face/edge references: fillets, chamfers and sketches on faces follow upstream changes, lost picks report Missing item
 npm run test:kernel   # kernel smoke test in Node (rebuild, shell, boolean, sweep, helix, draft, split, move face, STEP round trip)
 node scripts/phase0.mjs part.step out/   # real-part bench: import, fillet, boolean, shell, hole, move face, STEP export (check out/*.step in FreeCAD)
 ```
@@ -81,6 +82,10 @@ node scripts/phase0.mjs part.step out/   # real-part bench: import, fillet, bool
 Documents autosave in the browser (IndexedDB). Document menu > Save to file (Ctrl+S) writes a `.robshape` file that opens in any browser, imported STEP parts included; drop it on the documents page or use Open document file to bring it back. The backup chip in the top bar (Chrome or Edge) picks a folder on your computer; from then on every change is written there a few seconds later as `<Document>.robshape`, with one copy per day in `History/`. After a browser restart the chip shows "Backup paused": click it to allow writing again.
 
 Versions: click **Main** next to the document name to create a named version (a frozen copy), restore one into Main (what you had is saved as a version first, and Ctrl+Z undoes the restore), or open one as a new document. Versions live in IndexedDB under `ver:<document id>` (`src/model/versions.ts`) and travel inside `.robshape` files and backups.
+
+## Face and edge references
+
+Features point at faces and edges as `{b: part, f|e: index, s: signature}`. OpenCascade renumbers faces and edges on every rebuild, so before each feature replays `src/kernel/refs.js` checks each reference's signature (kind, position in mm and within the part's box, direction or normal, neighbouring face normals, size) against the current part and re-finds it when the number moved. A reference with no clear match fails the feature with "Missing item" instead of using the wrong edge. Re-found references come back in `status[id].fixed` and the Part Studio editor writes them into the document (`applyRefFixes` in `src/partstudio/linked.ts`). Older references without a signature keep their index and are signed on their first rebuild.
 
 ## Layout
 

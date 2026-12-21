@@ -102,8 +102,14 @@ export interface RevolveFeature extends FeatureBase {
   angle: number;
   op: BodyOp;
 }
-export interface EdgeRef { b: string; e: number }
-export interface FaceRef { b: string; f: number }
+/**
+ * What a picked face or edge looked like, so it can be found again after earlier features change
+ * (kernel/refs.js): kind, centre or midpoint in mm (p) and relative to the part's box (m), direction or
+ * axis (d), plane normal or, for edges, the normals of the faces meeting there (n), radius, length, area.
+ */
+export interface RefSig { k: string; p: number[]; m: number[]; d?: number[]; n?: number[] | number[][]; r?: number; l?: number; a?: number }
+export interface EdgeRef { b: string; e: number; s?: RefSig }
+export interface FaceRef { b: string; f: number; s?: RefSig }
 export interface FilletFeature extends FeatureBase {
   type: 'fillet' | 'chamfer';
   radius: number;

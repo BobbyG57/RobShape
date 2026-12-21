@@ -17,6 +17,21 @@ function sameGeom(e: SketchEntity, g: NonNullable<NonNullable<FeatureStatus['pro
   return true;
 }
 
+/**
+ * Features whose face/edge references the kernel re-found on the current model (new indices or first
+ * signatures, see kernel/refs.js), or null when every reference still matched as stored.
+ */
+export function applyRefFixes(features: Feature[], status: Record<string, FeatureStatus>): Feature[] | null {
+  let changed = false;
+  const out = features.map((f) => {
+    const fx = status[f.id]?.fixed;
+    if (!fx || fx.type !== f.type || JSON.stringify(fx) === JSON.stringify(f)) return f;
+    changed = true;
+    return fx;
+  });
+  return changed ? out : null;
+}
+
 /** Features with linked entities updated to the model, or null when nothing moved. */
 export function applyProjections(features: Feature[], status: Record<string, FeatureStatus>): Feature[] | null {
   let changed = false;

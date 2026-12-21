@@ -27,7 +27,7 @@ import { ContextMenu, useContextMenu, type MenuItem } from '../ui/ContextMenu';
 import { icons } from '../components/icons';
 import { Sketcher, entityLine, SKETCH_COLORS, type SketchStatus, type SketchTool } from './sketcher';
 import { FeatureList } from './FeatureList';
-import { applyProjections } from './linked';
+import { applyProjections, applyRefFixes } from './linked';
 import { PLANE_LABEL, faceFrameOf, frameKey, frameMatrix, frameViewDir, isPlanarFace, planeFrame, planeMatrix, sketchFrameOf, sketchPlaneLabel } from './geometry';
 
 export const FEATURE_LABEL: Record<FeatureType, string> = {
@@ -193,7 +193,8 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
   // converted (U) edges follow model changes: write re-projected geometry back into their sketches
   useEffect(() => {
     if (!result || editing) return;
-    const next = applyProjections(ps.features, result.status);
+    const fixedRefs = applyRefFixes(ps.features, result.status);
+    const next = applyProjections(fixedRefs ?? ps.features, result.status) ?? fixedRefs;
     if (next) sync((p) => (p.features === ps.features ? { ...p, features: next } : p));
   }, [result, editing, ps.features, sync]);
 

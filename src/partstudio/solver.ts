@@ -81,7 +81,7 @@ function variables(ents: SketchEntity[], pinned: Set<string> = new Set()): Var[]
 const hyp = (a: Vec2, b: Vec2) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 
 /** Residuals of every constraint and driving dimension: all zero when the sketch is satisfied. */
-function residualFn(ents: SketchEntity[], cons: SketchConstraint[]) {
+function residualFn(ents: SketchEntity[], cons: SketchConstraint[], dims = true) {
   const origin: Vec2 = [0, 0];
   const byId = new Map(ents.map((e) => [e.id, e]));
   const P = (r: PtRef) => point(ents, r, origin);
@@ -158,7 +158,7 @@ function residualFn(ents: SketchEntity[], cons: SketchConstraint[]) {
         }
       }
     }
-    for (const e of ents) {
+    if (dims) for (const e of ents) {
       if (e.t === 'arc') out.push(hyp(e.c!, e.p![1]) - hyp(e.c!, e.p![0])); // both ends on the arc's circle
       if (e.t === 'line' && e.d! > 0) {
         const [a, b] = e.p!;
@@ -310,6 +310,61 @@ export function rectLines(a: Vec2, b: Vec2, uid: () => string, construction?: bo
  * `dof` is how many independent ways the sketch can still move, and `free` holds the ids of entities
  * that some of that motion moves. An entity not in `free` is fully defined (Onshape draws it black).
  */
+/** A driving dimension stored on an entity (length, diameter, radius), named like a constraint id. */
+export const dimItem = (entityId: string) => 'dim:' + entityId;
+
+export interface Conflicts {
+  /** constraint ids and dimItem() names that are not satisfied: the ones in conflict */
+  items: string[];
+  /** entities those items act on */
+  entities: Set<string>;
+  /** items whose removal alone lets the sketch solve, newest first */
+  fixes: string[];
+}
+
+const SOLVED = 1e-6;
+
+/**
+ * Over-defined sketches (Onshape shows these red): constraints and dimensions that cannot all hold.
+ * The solver spreads the error over every equation in the fight, so the unsatisfied ones are the conflict;
+ * each is then tried removed, newest first, to find the ones whose deletion fixes the sketch.
+ */
+export function findConflicts(ents: SketchEntity[], cons: SketchConstraint[]): Conflicts {
+  const bad = (r: number[]) => r.some((v) => Math.abs(v) > SOLVED);
+  const items: string[] = [];
+  const entities = new Set<string>();
+  for (const c of cons) {
+    if (!bad(residualFn(ents, [c], false)())) continue;
+    items.push(c.id);
+    for (const k of ['e', 'f'] as const) if (k in c) entities.add((c as Record<string, unknown>)[k] as string);
+    for (const k of ['a', 'b'] as const) if (k in c) entities.add(((c as Record<string, unknown>)[k] as PtRef).e);
+  }
+  for (const e of ents) {
+    if (!(e.d! > 0 || e.dd! > 0 || e.dr! > 0)) continue;
+    if (!bad(residualFn([e], [], true)())) continue;
+    items.push(dimItem(e.id));
+    entities.add(e.id);
+  }
+  entities.delete('origin');
+  if (!items.length) return { items, entities, fixes: [] };
+  // newest first: constraints are appended as they are made; dimensions have no order, try them last
+  const order = [...items.filter((i) => !i.startsWith('dim:')).reverse(), ...items.filter((i) => i.startsWith('dim:'))];
+  const fixes: string[] = [];
+  for (const id of order.slice(0, 12)) {
+    const { ents: e2, cons: c2 } = withoutItem(structuredClone(ents), cons, id);
+    if (solve(e2, c2)) fixes.push(id);
+  }
+  return { items, entities, fixes };
+}
+
+/** The sketch with one constraint or driving dimension taken away. */
+export function withoutItem(ents: SketchEntity[], cons: SketchConstraint[], id: string) {
+  if (!id.startsWith('dim:')) return { ents, cons: cons.filter((c) => c.id !== id) };
+  const e = ents.find((x) => x.id === id.slice(4));
+  if (e) for (const k of ['d', 'dd', 'dr', 'dMode', 'dAt'] as const) delete e[k];
+  return { ents, cons };
+}
+
 export function analyzeDof(ents: SketchEntity[], cons: SketchConstraint[]): { dof: number; free: Set<string> } {
   const vars = variables(ents);
   const n = vars.length;

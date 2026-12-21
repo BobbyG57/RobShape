@@ -12,7 +12,8 @@
     "test:refs": "node scripts/refs-test.mjs",
     "rs": "tsx scripts/rs.ts",
     "test:commands": "tsx scripts/commands-test.ts",
-    "test:failures": "node scripts/failures-test.mjs"
+    "test:failures": "node scripts/failures-test.mjs",
+    "test:sketch": "tsx scripts/sketch-conflicts-test.ts"
   },
   "dependencies": {
     "react": "^19.3.1",

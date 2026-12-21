@@ -93,6 +93,8 @@ Features point at faces and edges as `{b: part, f|e: index, s: signature}`. Open
 
 The kernel works out why (`roundFailure` and `shellFailure` in `src/kernel/kernel.js`) and puts it in `status[id].cause`. A fillet or chamfer retries each picked edge on its own, so only the edges that fail turn red, and it searches for the largest size that works. A shell marks rounded faces no bigger than the wall and very small faces, searches for a wall that works, and tries the other direction. The feature dialog offers one-click fixes (Use radius 0.98 mm, Leave out the red edges, Use wall 0.96 mm, Shell inward). Diagnosis stops after about 4 s on big imported parts and is remembered, so later rebuilds don't pay for it again. `npm run test:failures` checks it.
 
+Sketches do the same: when constraints and dimensions can't all hold, `findConflicts` in `src/partstudio/solver.ts` marks the unsatisfied ones and their lines red, the banner says "Over defined: N in conflict", and its button deletes the one whose removal fixes the sketch (what you just added or changed comes first). `npm run test:sketch` checks it.
+
 ## Commands (for scripts and Claude)
 
 Every modeling tool is a named command in `src/commands/commands.ts` (`part.extrude`, `part.fillet`, `asm.mate`, `tab.rename`, ...) with typed inputs, aliases (bevel finds Chamfer) and its keyboard shortcut. The toolbar labels, icons and Shift+letter keys come from this list, and the same commands run three ways:

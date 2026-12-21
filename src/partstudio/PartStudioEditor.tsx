@@ -1652,8 +1652,16 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
                   Sketching <b>{editing.draft.name}</b> on {sketchPlaneLabel(editing.draft, build.features, partName)}
                 </span>
                 {skStatus && (
-                  <span className={'sk-status' + (skStatus.dof === 0 ? ' ok' : '')} title="Blue geometry can still move; black is fully defined">
-                    {skStatus.dof === 0 ? 'Fully defined' : `Under defined (${skStatus.dof} free)`}
+                  <span
+                    className={'sk-status' + (skStatus.conflicts ? ' bad' : skStatus.dof === 0 ? ' ok' : '')}
+                    title={skStatus.conflicts ? 'The red constraints and dimensions cannot all hold: delete one, or undo' : 'Blue geometry can still move; black is fully defined'}
+                  >
+                    {skStatus.conflicts ? `Over defined: ${skStatus.conflicts} in conflict` : skStatus.dof === 0 ? 'Fully defined' : `Under defined (${skStatus.dof} free)`}
+                    {skStatus.fix && (
+                      <button className="fix" onClick={(e) => { sketcher.current?.removeItem(skStatus.fix!.id); e.currentTarget.blur(); }}>
+                        Delete {skStatus.fix.label}
+                      </button>
+                    )}
                     {skStatus.selected > 0 && <span className="sel">{skStatus.selected} selected</span>}
                   </span>
                 )}

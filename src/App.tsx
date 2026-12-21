@@ -10,12 +10,13 @@ import {
   emptyAssembly,
   emptyPartStudio,
   nextName,
-  normalizeDocument,
   type PartStudio,
   type RsDocument,
   type Tab,
 } from './model/document';
 import { useHistory } from './model/history';
+import { DOC_FILE_ACCEPT, downloadDocFile, readDocFile } from './model/docFile';
+import { scheduleBackup } from './model/backup';
 import { blankDocument, createDoc, loadDoc, loadLibrary, markOpened, saveDoc, setThumb } from './model/library';
 import { Home } from './home/Home';
 import { rememberUnits, setUnits } from './model/units';
@@ -112,7 +113,7 @@ function Workspace({ docId, initial, onHome, onOpenDoc }: WorkspaceProps) {
       const json = JSON.stringify(doc);
       if (json === savedJson.current) return;
       savedJson.current = json;
-      saveDoc(docId, doc, { thumb: viewerRef.current?.snapshot() ?? undefined });
+      saveDoc(docId, doc, { thumb: viewerRef.current?.snapshot() ?? undefined }).then(() => scheduleBackup(docId));
     }, 400);
     return () => clearTimeout(t);
   }, [doc, docId, initial]);
@@ -208,18 +209,16 @@ function Workspace({ docId, initial, onHome, onOpenDoc }: WorkspaceProps) {
     });
 
   // ---- document file ----
-  const download = () => {
-    const blob = new Blob([JSON.stringify(doc, null, 1)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `${doc.name.replace(/[^\w\- ]+/g, '_') || 'document'}.robshape.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-    if (doc.imports.length) showToast('Imported STEP geometry stays in this browser. Re-import the STEP files to open this file elsewhere.');
+  const download = async () => {
+    try {
+      await downloadDocFile(docRef.current);
+    } catch (err) {
+      showToast(`Could not save the file: ${err instanceof Error ? err.message : err}`);
+    }
   };
   const open = async (file: File) => {
     try {
-      const d = normalizeDocument(JSON.parse(await file.text()));
+      const d = await readDocFile(file);
       onOpenDoc(await createDoc(d, await currentFolder()));
     } catch (err) {
       showToast(`Could not open ${file.name}: ${err instanceof Error ? err.message : err}`);
@@ -233,6 +232,10 @@ function Workspace({ docId, initial, onHome, onOpenDoc }: WorkspaceProps) {
     for (const file of files) {
       try {
         let r: BundleImport;
+        if (/\.robshape$/i.test(file.name)) {
+          await open(file);
+          continue;
+        }
         if (/\.(step|stp)$/i.test(file.name)) {
           setBusy(`Reading ${file.name}…`);
           r = await importStepAsTabs(file, docRef.current);
@@ -286,7 +289,8 @@ function Workspace({ docId, initial, onHome, onOpenDoc }: WorkspaceProps) {
       if (t.closest('input, select, textarea')) return;
       if (!(e.ctrlKey || e.metaKey)) return;
       const k = e.key.toLowerCase();
-      if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+      if (k === 's') { e.preventDefault(); void download(); }
+      else if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
       else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
     };
     window.addEventListener('keydown', onKey);
@@ -364,7 +368,7 @@ function Workspace({ docId, initial, onHome, onOpenDoc }: WorkspaceProps) {
       <input
         ref={openInput}
         type="file"
-        accept=".json,application/json"
+        accept={DOC_FILE_ACCEPT}
         hidden
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -375,7 +379,7 @@ function Workspace({ docId, initial, onHome, onOpenDoc }: WorkspaceProps) {
       <input
         ref={importInput}
         type="file"
-        accept=".step,.stp,.gz,.json"
+        accept=".step,.stp,.gz,.json,.robshape"
         multiple
         hidden
         onChange={(e) => {

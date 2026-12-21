@@ -179,6 +179,13 @@ input, select { font: inherit; color: inherit; }
 .kernel-chip { font-size: 11px; padding: 2px 8px; border-radius: 10px; border: 1px solid var(--rs-border); color: var(--rs-text-muted); white-space: nowrap; }
 .kernel-chip.ok { color: var(--rs-blue-700); background: var(--rs-blue-50); border-color: var(--rs-blue-100); }
 .kernel-chip.busy { color: #8a6100; background: #fff7e0; border-color: #f3e2b0; }
+.backup-chip { position: relative; }
+.backup-chip > .kernel-chip { cursor: pointer; font: inherit; font-size: 11px; }
+.backup-chip > .kernel-chip:hover { box-shadow: 0 0 0 1px var(--rs-blue-200); }
+.backup-menu { top: 26px; bottom: auto; left: auto; right: 0; width: 300px; z-index: 30; }
+.backup-note { margin: 0; padding: 6px 12px 8px; font-size: 12px; line-height: 1.45; color: var(--rs-text-muted); }
+.backup-note b { color: var(--rs-text); }
+.menu-key { margin-left: auto; padding-left: 16px; font-size: 11px; color: var(--rs-text-muted); }
 .kernel-chip.bad { color: white; background: var(--rs-danger); border-color: var(--rs-danger); }
 
 .viewport-wrap { position: relative; min-width: 0; min-height: 0; display: grid; }

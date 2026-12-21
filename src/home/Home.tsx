@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent as RMouseEvent, type ReactNode } from 'react';
 import { icons } from '../components/icons';
-import { normalizeDocument } from '../model/document';
 import {
   blankDocument,
   createDoc,
@@ -17,6 +16,8 @@ import {
 } from '../model/library';
 import { uid } from '../model/document';
 import { homeIcons as hi } from './homeIcons';
+import { BackupChip } from '../components/BackupChip';
+import { isDocFile, readDocFile } from '../model/docFile';
 import './home.css';
 
 /**
@@ -253,12 +254,12 @@ export function Home({ onOpen }: Props) {
   };
 
   const importFiles = async (files: File[]) => {
-    const docs = files.filter((f) => /\.robshape\.json$|\.json$/i.test(f.name) && !/robshape-onshape/i.test(f.name));
+    const docs = files.filter((f) => isDocFile(f.name));
     const rest = files.filter((f) => !docs.includes(f));
     let last: string | null = null;
     for (const f of docs) {
       try {
-        const d = normalizeDocument(JSON.parse(await f.text()));
+        const d = await readDocFile(f);
         last = await createDoc(d, currentFolder);
       } catch (err) {
         setDialog(<ConfirmDialog title={`Could not open ${f.name}`} text={String(err instanceof Error ? err.message : err)} ok="OK" onOk={() => setDialog(null)} />);
@@ -411,6 +412,7 @@ export function Home({ onOpen }: Props) {
           />
           {query && <button title="Clear search" onClick={() => setQuery('')}>{icons.close}</button>}
         </label>
+        <BackupChip />
         <div className="avatar" title="Robert">R</div>
       </header>
 
@@ -658,7 +660,7 @@ export function Home({ onOpen }: Props) {
       <input
         ref={importInput}
         type="file"
-        accept=".step,.stp,.gz,.json"
+        accept=".step,.stp,.gz,.json,.robshape"
         multiple
         hidden
         onChange={(e) => {

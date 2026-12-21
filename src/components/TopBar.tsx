@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { icons } from './icons';
+import { BackupChip } from './BackupChip';
 import type { KernelState } from '../kernel/types';
 import { LENGTH_UNITS, type LengthUnit } from '../model/units';
 
@@ -60,7 +61,7 @@ export function TopBar({ docName, onRename, units, onUnits, kernel, onHome, onNe
               <button onClick={() => { setMenu(false); onHome(); }}>{icons.home} Documents</button>
               <button onClick={() => { setMenu(false); onNew(); }}>{icons.newDoc} New document</button>
               <button onClick={() => { setMenu(false); onOpen(); }}>{icons.upload} Open document file…</button>
-              <button onClick={() => { setMenu(false); onDownload(); }}>{icons.download} Download document file</button>
+              <button onClick={() => { setMenu(false); onDownload(); }}>{icons.download} Save to file (.robshape)<span className="menu-key">Ctrl+S</span></button>
               <hr />
               <button onClick={() => { setMenu(false); onImport(); }}>{icons.importStep} Import STEP or Onshape export…</button>
               <button onClick={() => { setMenu(false); onOnshape(); }}>{icons.onshape} Import from Onshape…</button>
@@ -87,6 +88,7 @@ export function TopBar({ docName, onRename, units, onUnits, kernel, onHome, onNe
           <span className="doc-branch">Main</span>
         </div>
         <div className="docbar-right">
+          <BackupChip />
           <span className={'kernel-chip ' + kstat.cls} title={kstat.title}>{kstat.text}</span>
           <select
             className="unit-chip"

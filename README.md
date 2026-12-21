@@ -76,12 +76,16 @@ npm run test:kernel   # kernel smoke test in Node (rebuild, shell, boolean, swee
 node scripts/phase0.mjs part.step out/   # real-part bench: import, fillet, boolean, shell, hole, move face, STEP export (check out/*.step in FreeCAD)
 ```
 
+## Saving and backups
+
+Documents autosave in the browser (IndexedDB). Document menu > Save to file (Ctrl+S) writes a `.robshape` file that opens in any browser, imported STEP parts included; drop it on the documents page or use Open document file to bring it back. The backup chip in the top bar (Chrome or Edge) picks a folder on your computer; from then on every change is written there a few seconds later as `<Document>.robshape`, with one copy per day in `History/`. After a browser restart the chip shows "Backup paused": click it to allow writing again.
+
 ## Layout
 
 | Folder | What lives there |
 | --- | --- |
 | `src/App.tsx` | Workspace: document + undo history, tab bar, toolbar/panel slots, autosave. Mounts one editor per active tab. |
-| `src/model/` | `document.ts` (all JSON types: tabs, features, instances, mates, groups, imports), `history.ts` (undo), `store.ts` (IndexedDB), `useParts.ts` (Part Studio builds and imported meshes an assembly can use). |
+| `src/model/` | `document.ts` (all JSON types: tabs, features, instances, mates, groups, imports), `history.ts` (undo), `store.ts` (IndexedDB), `docFile.ts` (the .robshape file: gzipped JSON of the document plus its imported STEP data, typed arrays as base64), `backup.ts` (automatic backups to a folder you pick: latest copy per document plus one per day in History/), `useParts.ts` (Part Studio builds and imported meshes an assembly can use). |
 | `src/kernel/` | `kernel.js` (feature replay, meshing, mate connectors, STEP import; framework-free, also runs in Node), `worker.js`, `client.ts` (one shared worker, cached rebuilds). |
 | `src/viewer/` | Shared three.js `Viewer` (Onshape mouse mapping, view cube, picking hooks via `viewer.interaction`, `overlay` group), `meshObject.ts`. |
 | `src/partstudio/` | `PartStudioEditor.tsx` (toolbars, feature dialogs, picking), `sketcher.ts` (sketch mode UI), `solver.ts` (constraint solver + DOF), `sketchOps.ts` (trim, fillet, offset, mirror, pattern, project), `FeatureList.tsx`. |

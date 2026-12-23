@@ -341,5 +341,43 @@ const boxFeats = [
   const sharp = sm.map((v, i) => (v ? -1 : i)).filter((i) => i >= 0 && Math.abs(body.shape.edges[i].length - 30) < 1e-6)[0];
   check(fil(sharp).ok, 'fillet on a sharp edge of an imported part builds');
 }
+{
+  // shell: `side` says which way the wall goes; shells from before `side` keep their shape and warn
+  const box = [
+    { id: 'a', type: 'sketch', name: 'Sketch 1', plane: 'XY', offset: 0, ents: [{ id: 'r', t: 'rect', p: [[0, 0], [100, 60]] }] },
+    { id: 'x', type: 'extrude', name: 'Extrude 1', sketch: 'a', depth: 30, op: 'new' }];
+  const top = rebuild(box).bodies[0].shape.faces.findIndex((f) => near(f.center.z, 30, 1e-6));
+  const shell = (over) => {
+    const r = rebuild([...box, { id: 'sh', type: 'shell', name: 'Shell 1', thickness: 2, faces: [{ b: 'x', f: top }], ...over }]);
+    const [[x0, y0, z0], [x1, y1, z1]] = r.bodies[0].shape.boundingBox.bounds;
+    return { st: r.status.sh, size: [x1 - x0, y1 - y0, z1 - z0].map((v) => Math.round(v * 100) / 100).join(' x '), v: vol(r.bodies[0].shape) };
+  };
+  const inn = shell({ side: 'in' }), out = shell({ side: 'out' }), old = shell({}), oldOut = shell({ outward: true });
+  check(inn.st.ok && inn.size === '100 x 60 x 30' && near(inn.v, 100 * 60 * 30 - 96 * 56 * 28), `shell inward keeps the outside size (${inn.size})`);
+  check(out.st.ok && out.size === '104 x 64 x 32', `shell outward adds to it (${out.size})`);
+  check(!inn.st.warning && !out.st.warning, '...neither warns');
+  check(old.st.ok && old.size === out.size && near(old.v, out.v) && /before Shell was fixed/.test(old.st.warning), 'an old shell keeps its shape and says so');
+  check(oldOut.st.ok && oldOut.size === inn.size && near(oldOut.v, inn.v), 'an old "outward" shell keeps its shape');
+}
+{
+  // Add and Remove act on the parts in `scope`; without it, as before (newest part, every part)
+  const rect = (id, a, b, offset) => ({ id, type: 'sketch', name: id, plane: 'XY', offset, ents: [{ id: id + 'r', t: 'rect', p: [a, b] }] });
+  const two = [
+    rect('s1', [0, 0], [40, 40], 0), { id: 'A', type: 'extrude', name: 'Extrude 1', sketch: 's1', depth: 10, op: 'new' },
+    rect('s2', [0, 0], [40, 40], 20), { id: 'B', type: 'extrude', name: 'Extrude 2', sketch: 's2', depth: 10, op: 'new' },
+    rect('s3', [10, 10], [20, 20], 0)];
+  const run = (over) => {
+    const r = rebuild([...two, { id: 'C', type: 'extrude', name: 'Extrude 3', sketch: 's3', depth: 40, ...over }]);
+    return { st: r.status.C, v: Object.fromEntries(r.bodies.map((b) => [b.id, Math.round(vol(b.shape))])) };
+  };
+  const cut = run({ op: 'remove', scope: ['A'] });
+  check(cut.st.ok && cut.v.A === 15000 && cut.v.B === 16000, `remove cuts only the picked part (${JSON.stringify(cut.v)})`);
+  const all = run({ op: 'remove' });
+  check(all.st.ok && all.v.A === 15000 && all.v.B === 15000, 'remove without a pick cuts every part');
+  const add = run({ op: 'add', depth: 15, scope: ['A'] });
+  check(add.st.ok && add.v.A === 16500 && add.v.B === 16000, `add joins the picked part (${JSON.stringify(add.v)})`);
+  const gone = run({ op: 'add', scope: ['nope'] });
+  check(!gone.st.ok && /Missing item/.test(gone.st.error), `a picked part that is gone is reported (${gone.st.error})`);
+}
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

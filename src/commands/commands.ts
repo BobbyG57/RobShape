@@ -208,6 +208,24 @@ const tabParam: ParamSpec = { name: 'tab', type: 'string', doc: 'Part Studio (na
 const nameParam: ParamSpec = { name: 'name', type: 'string', doc: 'feature name; "Extrude 2" style when left out' };
 const atParam: ParamSpec = { name: 'at', type: 'string', doc: 'insert before this feature; at the rollback bar when left out' };
 const opParam: ParamSpec = { name: 'op', type: 'enum', options: OPS, doc: 'new part, add to, remove from or intersect with the last part (default: add, or new for the first part)' };
+const scopeParam: ParamSpec = { name: 'scope', type: 'json', doc: 'part, or list of parts, to add to, cut or intersect. When left out: the part whose face the sketch is on; otherwise Remove cuts every part, Add and Intersect change the newest' };
+/** The parts a feature changes: as given, else the part its sketch sits on. */
+const scopeOf = (ps: PartStudio, a: Args, op: string, sketch: string): { scope?: string[] } => {
+  if (op === 'new') return {};
+  if (a.scope != null) {
+    const ids = [...new Set(list(a.scope).map((p) => partId(ps, p)))];
+    if (!ids.length) fail('scope needs at least one part');
+    if (op !== 'remove' && ids.length > 1) fail(`${op} changes one part; use part.boolean to join parts`);
+    return { scope: ids };
+  }
+  const sk = ps.features.find((f) => f.id === sketch);
+  return sk?.type === 'sketch' && sk.face ? { scope: [sk.face.b] } : {};
+};
+/** op, sketch and scope, shared by extrude, revolve and sweep */
+const profileOf = (ps: PartStudio, a: Args) => {
+  const sketch = sketchRef(ps, a.sketch), op = defaultOp(ps, a.op);
+  return { sketch, op, ...scopeOf(ps, a, op, sketch) };
+};
 const defaultOp = (ps: PartStudio, v: unknown) => {
   if (v != null) return OPS.includes(String(v)) ? String(v) : fail(`op must be one of ${OPS.join(', ')}`);
   return ps.features.some((f) => !f.suppressed && ['extrude', 'revolve', 'sweep', 'import'].includes(f.type)) ? 'add' : 'new';
@@ -250,23 +268,23 @@ const partCommands: Command[] = [
     id: 'part.extrude', title: 'Extrude', group: 'part', icon: 'extrude', shortcut: 'Shift+E', aliases: ['pad', 'pull', 'boss', 'cut', 'pocket'],
     doc: 'Extrudes a sketch\'s regions into a part, or adds, cuts or intersects.',
     params: [tabParam, nameParam, atParam, { name: 'sketch', type: 'string', doc: 'sketch name; the last sketch when left out' },
-      { name: 'depth', type: 'length', required: true, doc: 'distance' }, opParam,
+      { name: 'depth', type: 'length', required: true, doc: 'distance' }, opParam, scopeParam,
       { name: 'flip', type: 'boolean', doc: 'the other way' }, { name: 'symmetric', type: 'boolean', doc: 'half each way' }],
-    run: (doc, a) => addFeature(doc, a, 'extrude', (ps, u) => ({ sketch: sketchRef(ps, a.sketch), depth: length(a.depth, u, 'depth'), op: defaultOp(ps, a.op), flip: !!a.flip, symmetric: !!a.symmetric })),
+    run: (doc, a) => addFeature(doc, a, 'extrude', (ps, u) => ({ ...profileOf(ps, a), depth: length(a.depth, u, 'depth'), flip: !!a.flip, symmetric: !!a.symmetric })),
   },
   {
     id: 'part.revolve', title: 'Revolve', group: 'part', icon: 'revolve', shortcut: 'Shift+W', aliases: ['turn', 'lathe'],
     doc: 'Revolves a sketch around its x or y axis or one of its lines.',
     params: [tabParam, nameParam, atParam, { name: 'sketch', type: 'string', doc: 'sketch name; the last sketch when left out' },
       { name: 'axis', type: 'string', doc: '"x", "y" (sketch axes) or the id of a line in the sketch; default y' },
-      { name: 'angle', type: 'angle', doc: 'degrees, default 360' }, opParam],
-    run: (doc, a) => addFeature(doc, a, 'revolve', (ps) => ({ sketch: sketchRef(ps, a.sketch), axis: a.axis != null ? String(a.axis) : 'y', angle: a.angle != null ? num(a.angle, 'angle') : 360, op: defaultOp(ps, a.op) })),
+      { name: 'angle', type: 'angle', doc: 'degrees, default 360' }, opParam, scopeParam],
+    run: (doc, a) => addFeature(doc, a, 'revolve', (ps) => ({ ...profileOf(ps, a), axis: a.axis != null ? String(a.axis) : 'y', angle: a.angle != null ? num(a.angle, 'angle') : 360 })),
   },
   {
     id: 'part.sweep', title: 'Sweep', group: 'part', icon: 'sweep', aliases: ['pipe', 'path'],
     doc: 'Sweeps a profile sketch along a path sketch or a helix.',
-    params: [tabParam, nameParam, atParam, { name: 'sketch', type: 'string', required: true, doc: 'profile sketch' }, { name: 'path', type: 'string', required: true, doc: 'path sketch or helix' }, opParam],
-    run: (doc, a) => addFeature(doc, a, 'sweep', (ps) => ({ sketch: sketchRef(ps, a.sketch), path: featureId(ps, a.path), op: defaultOp(ps, a.op) })),
+    params: [tabParam, nameParam, atParam, { name: 'sketch', type: 'string', required: true, doc: 'profile sketch' }, { name: 'path', type: 'string', required: true, doc: 'path sketch or helix' }, opParam, scopeParam],
+    run: (doc, a) => addFeature(doc, a, 'sweep', (ps) => ({ ...profileOf(ps, a), path: featureId(ps, a.path) })),
   },
   {
     id: 'part.fillet', title: 'Fillet', group: 'part', icon: 'fillet', shortcut: 'Shift+F', aliases: ['round', 'radius', 'blend'],
@@ -291,7 +309,7 @@ const partCommands: Command[] = [
     id: 'part.shell', title: 'Shell', group: 'part', icon: 'shell', aliases: ['hollow', 'thickness'],
     doc: 'Hollows a part, removing the picked faces.',
     params: [tabParam, nameParam, atParam, { name: 'faces', type: 'json', required: true, doc: '[{part, face}] to remove' }, { name: 'thickness', type: 'length', required: true, doc: 'wall thickness' }, { name: 'outward', type: 'boolean', doc: 'add the wall outside' }],
-    run: (doc, a) => addFeature(doc, a, 'shell', (ps, u) => ({ faces: faceRefs(ps, a.faces), thickness: length(a.thickness, u, 'thickness'), outward: !!a.outward })),
+    run: (doc, a) => addFeature(doc, a, 'shell', (ps, u) => ({ faces: faceRefs(ps, a.faces), thickness: length(a.thickness, u, 'thickness'), side: a.outward ? 'out' : 'in' })),
   },
   {
     id: 'part.moveFace', title: 'Move face', group: 'part', icon: 'moveFace', aliases: ['offset face', 'push', 'direct edit', 'resize hole'],
@@ -370,13 +388,15 @@ const editCommands: Command[] = [
       const out = { ...f } as Record<string, unknown>;
       for (const [k, v] of Object.entries(set)) {
         if (['id', 'type'].includes(k)) fail(`${k} cannot be changed`);
-        if (!(k in f) && !['flip', 'symmetric', 'outward', 'keepTools', 'neutral', 'name'].includes(k)) fail(`${f.name} has no "${k}"`);
+        if (!(k in f) && !['flip', 'symmetric', 'outward', 'keepTools', 'neutral', 'scope', 'name'].includes(k)) fail(`${f.name} has no "${k}"`);
         if (['depth', 'radius', 'thickness', 'distance', 'offset', 'height', 'pitch'].includes(k)) out[k] = length(v, u, k);
         else if (['angle'].includes(k)) out[k] = num(v, k);
         else if (k === 'edges') out[k] = edgeRefs(ps, v);
         else if (k === 'faces') out[k] = faceRefs(ps, v);
         else if (k === 'neutral') out[k] = v == null ? undefined : faceRefs(ps, v)[0];
         else if (k === 'sketch') out[k] = sketchRef(ps, v);
+        else if (k === 'scope') out[k] = v == null ? undefined : list(v).map((p) => partId(ps, p));
+        else if (k === 'outward' && f.type === 'shell') { out.side = v ? 'out' : 'in'; delete out.outward; }
         else if (k === 'ents') { const s = sketchEntities(v, u); out.ents = s.ents; out.cons = s.cons; }
         else out[k] = v;
       }

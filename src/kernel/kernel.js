@@ -336,10 +336,11 @@ export function rebuild(features, { upTo = features.length, imports = new Map() 
           const sel = idxs.map((i) => all[i]).filter(Boolean);
           if (sel.length !== idxs.length) throw new Error('Face reference lost (part changed)');
           // Replicad only calls filter.find(shape); hand it the picked faces directly.
-          const res = tryShell(body.shape, sel, t, f.outward);
+          const res = tryShell(body.shape, sel, t, shellOutward(f));
           if (!res) throw memoDiagnosis(f, body, () => shellFailure(f, body, idxs, t));
           body.shape = res;
         }
+        if (!f.side && !f.outward) warning = `Made before Shell was fixed: its ${fmtMM(t)} wall is on the outside, so the part is bigger than you drew it. For a wall on the inside, edit it and turn off Thicken outward.`;
       } else if (f.type === 'boolean') {
         const targets = (f.targets || []).map((id) => bodyOf(bodies, id));
         const tools = (f.tools || []).map((id) => bodyOf(bodies, id));
@@ -496,12 +497,18 @@ function roundFailure(f, body, idxs, sel, r, lenientMax) {
   return new FeatureError(`${head} ${bad.length ? tail : ''}`.trim(), { cause: { edges: bad, size: r, max } });
 }
 
-/** Shell, or null when OpenCascade fails or breaks the part. */
+/**
+ * Does this shell add its wall outside the part? `side` says so. Shells from before `side` existed were
+ * built the wrong way round (`outward` off put the wall outside); they keep the shape they had.
+ */
+export const shellOutward = (f) => (f.side ? f.side === 'out' : !f.outward);
+
+/** Shell, or null when OpenCascade fails or breaks the part. A positive thickness goes into the part. */
 function tryShell(shape, sel, t, outward) {
   let res;
   try {
     // Replicad only calls filter.find(shape); hand it the picked faces directly.
-    res = shape.shell({ thickness: outward ? t : -t, filter: { find: () => sel } });
+    res = shape.shell({ thickness: outward ? -t : t, filter: { find: () => sel } });
   } catch {
     return null;
   }
@@ -527,11 +534,12 @@ function bendRadius(face) {
  * and find a thickness that works. status.cause = {faces: [{b, f, r?}], size, max}.
  */
 function shellFailure(f, body, idxs, t) {
+  const outward = shellOutward(f);
   const removed = new Set(idxs);
   const faces = body.shape.faces;
   const picked = idxs.map((i) => faces[i]);
-  const max = largestThatWorks(t, (x) => tryShell(body.shape, picked, x, f.outward));
-  const other = tryShell(body.shape, picked, t, !f.outward);
+  const max = largestThatWorks(t, (x) => tryShell(body.shape, picked, x, outward));
+  const other = tryShell(body.shape, picked, t, !outward);
   // rounds no wider than the wall only explain the failure when a thinner wall gets past them
   const tight = [], tiny = [];
   faces.forEach((face, i) => {
@@ -555,8 +563,8 @@ function shellFailure(f, body, idxs, t) {
   else if (!tight.length && !tiny.length) parts.push('No face stands out as the cause.');
   const fixes = [];
   if (max) fixes.push(`a ${fmtMM(max)} wall works`);
-  if (other) fixes.push(`shelling ${f.outward ? 'inward' : 'outward'} works at ${fmtMM(t)}`);
-  if (tight.length && !f.outward && !body.id.includes(':')) fixes.push('shell before the small fillets');
+  if (other) fixes.push(`shelling ${outward ? 'inward' : 'outward'} works at ${fmtMM(t)}`);
+  if (tight.length && !outward && !body.id.includes(':')) fixes.push('shell before the small fillets');
   if (fixes.length) parts.push(fixes.join(', or ').replace(/^./, (c) => c.toUpperCase()) + '.');
   return new FeatureError(parts.join(' '), { cause: { faces: [...tight, ...tiny], size: t, max, flip: !!other } });
 }
@@ -967,19 +975,24 @@ function removeBodies(bodies, list) {
   }
 }
 
+/**
+ * Joins or cuts parts with a tool solid. f.scope lists the parts to change. Without it (features from
+ * before scope existed) Add and Intersect change the newest part and Remove cuts every part.
+ */
 function applyOp(bodies, tool, f) {
   const op = f.op || 'new';
   if (op === 'new' || !bodies.length) {
     if (op === 'remove' || op === 'intersect') throw new Error('Nothing to ' + op + ' from');
     bodies.push({ id: f.id, name: f.partName || 'Part ' + (bodies.length + 1), shape: tool });
-  } else if (op === 'add') {
-    const b = bodies[bodies.length - 1];
-    b.shape = b.shape.fuse(tool);
-  } else if (op === 'remove') {
-    for (const b of bodies) b.shape = b.shape.cut(tool.clone());
-  } else if (op === 'intersect') {
-    const b = bodies[bodies.length - 1];
-    b.shape = b.shape.intersect(tool);
+    return;
+  }
+  const targets = f.scope ? f.scope.map((id) => bodies.find((b) => b.id === id)) : op === 'remove' ? [...bodies] : [bodies[bodies.length - 1]];
+  if (!targets.length) throw new Error(`Pick the part to ${op === 'add' ? 'add to' : op === 'remove' ? 'cut' : 'intersect'}`);
+  if (targets.some((b) => !b)) throw new Error('Missing item: a part this feature changes no longer exists. Edit the feature and pick the part again.');
+  for (const b of targets) {
+    if (op === 'add') b.shape = b.shape.fuse(tool.clone());
+    else if (op === 'remove') b.shape = b.shape.cut(tool.clone());
+    else if (op === 'intersect') b.shape = b.shape.intersect(tool.clone());
   }
 }
 

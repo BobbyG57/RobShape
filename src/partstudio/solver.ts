@@ -2,7 +2,7 @@
 // Each constraint is nudged back to true in turn, with pinned points (the origin, the point being dragged)
 // held still, until nothing moves. Good for the constraints RobShape infers today
 // (coincident, horizontal, vertical, midpoint, point on curve) plus line length and circle diameter.
-import type { PtRef, SketchConstraint, SketchEntity, Vec2 } from '../model/document';
+import type { DistanceDim, PtRef, SketchConstraint, SketchEntity, Vec2 } from '../model/document';
 
 export const ORIGIN: PtRef = { e: 'origin', k: 'c' };
 export const refKey = (r: PtRef) => r.e + ':' + r.k;
@@ -154,6 +154,16 @@ function residualFn(ents: SketchEntity[], cons: SketchConstraint[], dims = true)
           while (d < -Math.PI) d += 2 * Math.PI;
           // weight by line length so an angle error counts like the distance the line ends move
           out.push(d * Math.max(1, (hyp(p, q) + hyp(r, s)) / 2));
+          break;
+        }
+        case 'distance': {
+          const a = c.a && P(c.a), b = c.b && P(c.b), e = c.e ? byId.get(c.e) : undefined, f = c.f ? byId.get(c.f) : undefined;
+          if (a && b) {
+            out.push((c.dir === 'h' ? (b[0] - a[0]) * c.s : c.dir === 'v' ? (b[1] - a[1]) * c.s : hyp(a, b)) - c.v);
+          } else if (e?.t === 'line') {
+            // a point, or both ends of a second line (so the two lines stay parallel)
+            for (const p of a ? [a] : f?.t === 'line' ? f.p! : []) out.push(lineDist(e, p) * c.s - c.v);
+          }
           break;
         }
       }
@@ -312,6 +322,33 @@ export function rectLines(a: Vec2, b: Vec2, uid: () => string, construction?: bo
  */
 /** A driving dimension stored on an entity (length, diameter, radius), named like a constraint id. */
 export const dimItem = (entityId: string) => 'dim:' + entityId;
+
+/** The two points a distance dimension runs between: for a line, the foot of the perpendicular on it. */
+export function distanceSpan(ents: SketchEntity[], c: Pick<DistanceDim, 'a' | 'b' | 'e' | 'f'>): [Vec2, Vec2] | null {
+  const f = c.f ? ents.find((x) => x.id === c.f) : undefined;
+  const a = c.a ? point(ents, c.a) : f?.t === 'line' ? ([(f.p![0][0] + f.p![1][0]) / 2, (f.p![0][1] + f.p![1][1]) / 2] as Vec2) : null;
+  if (!a) return null;
+  if (c.b) { const b = point(ents, c.b); return b && [a, b]; }
+  const e = ents.find((x) => x.id === c.e);
+  if (e?.t !== 'line') return null;
+  const [p, q] = e.p!, L2 = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 || 1e-12;
+  const t = ((a[0] - p[0]) * (q[0] - p[0]) + (a[1] - p[1]) * (q[1] - p[1])) / L2;
+  return [a, [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])]];
+}
+
+/** What a distance dimension measures now, and which way round (its value and sign fields). */
+export function measureDistance(ents: SketchEntity[], c: Pick<DistanceDim, 'a' | 'b' | 'e' | 'f' | 'dir'>): { v: number; s: 1 | -1 } | null {
+  const span = distanceSpan(ents, c);
+  if (!span) return null;
+  const [a, b] = span;
+  if (c.b) {
+    const d = c.dir === 'h' ? b[0] - a[0] : c.dir === 'v' ? b[1] - a[1] : hyp(a, b);
+    return { v: +Math.abs(d).toFixed(6), s: d < 0 ? -1 : 1 };
+  }
+  const [p, q] = ents.find((x) => x.id === c.e)!.p!;
+  const side = (q[0] - p[0]) * (a[1] - p[1]) - (q[1] - p[1]) * (a[0] - p[0]);
+  return { v: +hyp(a, b).toFixed(6), s: side < 0 ? -1 : 1 };
+}
 
 export interface Conflicts {
   /** constraint ids and dimItem() names that are not satisfied: the ones in conflict */

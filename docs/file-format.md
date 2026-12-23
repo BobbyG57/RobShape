@@ -73,11 +73,11 @@ Every feature has `id`, `name`, `type` and optionally `suppressed: true`. A part
 | `type` | Inputs |
 | --- | --- |
 | `sketch` | `plane` (`XY`/`XZ`/`YZ`) and `offset`, or `planeRef` (a Plane feature id), or `face` (a face reference). `ents`: entities. `cons`: constraints. `show`: keep visible after use. |
-| `extrude` | `sketch` (id), `depth`, `flip?`, `symmetric?`, `op`: `new`, `add`, `remove` or `intersect`. |
-| `revolve` | `sketch`, `axis` (`x`, `y` or a sketch line id), `angle`, `op`. |
-| `sweep` | `sketch` (profile), `path` (a sketch or helix id), `op`. |
+| `extrude` | `sketch` (id), `depth`, `flip?`, `symmetric?`, `op`: `new`, `add`, `remove` or `intersect`, `scope?`: ids of the parts `add`, `remove` or `intersect` changes. Without `scope`, `remove` cuts every part and the others change the newest part. |
+| `revolve` | `sketch`, `axis` (`x`, `y` or a sketch line id), `angle`, `op`, `scope?` (as for `extrude`). |
+| `sweep` | `sketch` (profile), `path` (a sketch or helix id), `op`, `scope?` (as for `extrude`). |
 | `fillet`, `chamfer` | `radius` (the chamfer distance for chamfers), `edges`: edge references. |
-| `shell` | `thickness`, `outward?`, `faces`: faces removed (face references). |
+| `shell` | `thickness`, `side` (`in`: the part keeps its outside size, `out`: the wall is added outside), `faces`: faces removed (face references). Files from before `side` have `outward?` instead, which worked the wrong way round: without `side`, `outward: true` puts the wall inside and anything else puts it outside. |
 | `draft` | `faces`, `angle`, `fixedAt` (`bottom`/`top`), `neutral?` face, `outward?`. |
 | `moveFace` | `mode` (`offset`/`translate`), `distance`, `dir?` (`normal`/`x`/`y`/`z`), `flip?`, `faces`. |
 | `boolean` | `op` (`union`/`subtract`/`intersect`), `targets` and `tools` (part ids), `keepTools?`. |
@@ -100,7 +100,9 @@ Entities (`ents`) have `id` and `t`:
 
 Optional entity fields: `construction` (never makes regions), `fixed` and `src: {b, e}` (projected from a model edge), and driving dimensions `d` (line length), `dd` (circle diameter), `dr` (arc radius), `dw` and `dh` (older rectangles), `dMode` (`aligned`, `h`, `v`) and `dAt` (where the text sits).
 
-Constraints (`cons`) refer to entities by id and to points as `{e, k}`, where `k` is `p0` or `p1` (ends), `c` (centre) or `s0`, `s1`... (spline points). The sketch origin is `{e: "origin", k: "c"}`. Types: `h`, `v`, `coincident`, `midpoint`, `onCurve`, `equal`, `tangent`, `symmetric` and `angle`.
+Constraints (`cons`) refer to entities by id and to points as `{e, k}`, where `k` is `p0` or `p1` (ends), `c` (centre) or `s0`, `s1`... (spline points). The sketch origin is `{e: "origin", k: "c"}`. Types: `h`, `v`, `coincident`, `midpoint`, `onCurve`, `equal`, `tangent`, `symmetric`, `angle` and `distance`.
+
+A `distance` measures between two points (`a`, `b`), a point and a line (`a`, `e`) or two lines (`e`, `f`, kept parallel). `v` is the distance in mm, `s` (1 or -1) the side it is on, `dir` (`h` or `v`, points only) measures just the horizontal or vertical part, and `at` is where the text sits, from the middle of the measured span.
 
 #### Face and edge references
 

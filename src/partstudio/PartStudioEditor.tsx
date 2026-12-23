@@ -7,6 +7,7 @@ import type { FailureCause, MeshPart, RebuildResult } from '../kernel/types';
 import {
   endIndex,
   nextName,
+  shellOutward,
   sketchUsed,
   uid,
   type BodyOp,
@@ -28,11 +29,30 @@ import { icons, type IconName } from '../components/icons';
 import { Sketcher, entityLine, SKETCH_COLORS, type SketchStatus, type SketchTool } from './sketcher';
 import { FeatureList } from './FeatureList';
 import { applyProjections, applyRefFixes } from './linked';
+import { dropOpenSketch, keepOpenSketch, openSketchOf } from './openSketch';
+import { setUndoScope, type UndoScope } from '../model/history';
 import { COMMANDS, FEATURE_TITLE, meta } from '../commands/commands';
 import { PLANE_LABEL, faceFrameOf, frameKey, frameMatrix, frameViewDir, isPlanarFace, planeFrame, planeMatrix, sketchFrameOf, sketchPlaneLabel } from './geometry';
 
 /** Feature names as the command list has them (src/commands/commands.ts). */
 export const FEATURE_LABEL: Record<FeatureType, string> = FEATURE_TITLE;
+
+/** Features that add a new part or change parts already there (their `scope`). */
+type ScopedFeature = Extract<Feature, { type: 'extrude' | 'revolve' | 'sweep' }>;
+const SCOPED = new Set<FeatureType | null>(['extrude', 'revolve', 'sweep']);
+const isScoped = (f: Feature): f is ScopedFeature => SCOPED.has(f.type);
+/** The parts a feature changes to begin with: the one its sketch sits on, else the newest part (Add, Intersect) or every visible part (Remove). */
+function scopeFor(d: ScopedFeature, features: Feature[], bodies: { id: string }[], hidden: string[] = []): string[] | undefined {
+  if (d.op === 'new') return undefined;
+  const others = bodies.map((b) => b.id).filter((id) => id !== d.id);
+  const sk = features.find((f) => f.id === d.sketch);
+  if (sk?.type === 'sketch' && sk.face && others.includes(sk.face.b)) return [sk.face.b];
+  if (d.op !== 'remove') return others.length ? [others[others.length - 1]] : undefined;
+  return others.some((id) => hidden.includes(id)) ? others.filter((id) => !hidden.includes(id)) : undefined;
+}
+/** Click a part: Remove cuts any number of parts, Add and Intersect change one. */
+const toggleScope = (d: ScopedFeature, id: string) =>
+  d.op !== 'remove' ? [id] : d.scope?.includes(id) ? d.scope.filter((x) => x !== id) : [...(d.scope ?? []), id];
 
 /** Features whose references are picked on the model as it was before them. */
 const PICKS_GEOMETRY = new Set<FeatureType>(['fillet', 'chamfer', 'shell', 'moveFace', 'boolean', 'draft', 'split']);
@@ -81,7 +101,8 @@ function quickFixes(draft: Feature, cause: FailureCause | undefined, upd: (patch
     }
   } else if (draft.type === 'shell') {
     if (cause.max) fixes.push({ label: `Use wall ${size(cause.max)}`, onClick: () => upd({ thickness: cause.max }) });
-    if (cause.flip) fixes.push({ label: `Shell ${draft.outward ? 'inward' : 'outward'}`, onClick: () => upd({ outward: !draft.outward }) });
+    const out = shellOutward(draft);
+    if (cause.flip) fixes.push({ label: `Shell ${out ? 'inward' : 'outward'}`, onClick: () => upd({ side: out ? 'in' : 'out' }) });
   }
   return fixes;
 }
@@ -143,6 +164,10 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
   const sketcher = useRef<Sketcher | null>(null);
   const editingRef = useRef(editing);
   editingRef.current = editing;
+  const psRef = useRef(ps);
+  psRef.current = ps;
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
   const end = endIndex(ps);
 
   // ---------- what to build ----------
@@ -238,7 +263,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     viewer.setBodies(objects);
     if (!firstFit.current && result) {
       firstFit.current = true;
-      viewer.setView('iso');
+      if (editingRef.current?.draft.type !== 'sketch') viewer.setView('iso'); // a sketch picked up again keeps its own view
     }
   }, [viewer, objects, result]);
   useEffect(() => () => viewer.setBodies([]), [viewer]);
@@ -309,6 +334,9 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     } else if (d?.type === 'split') {
       viewer.setSelection([]);
       viewer.setTints(new Map(d.targets.map((id) => [id, COLORS.select] as const)));
+    } else if (d && isScoped(d) && d.op !== 'new') {
+      viewer.setSelection([]);
+      viewer.setTints(new Map((d.scope ?? []).map((id) => [id, COLORS.select] as const)));
     } else {
       viewer.setTints(new Map());
       viewer.setSelection(editing ? [] : selParts);
@@ -527,7 +555,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
           draft = { ...base, type, radius: niceDefault(1), edges: seed?.edges ?? [] };
           break;
         case 'shell':
-          draft = { ...base, type, thickness: niceDefault(2), faces: seed?.faces ?? [] };
+          draft = { ...base, type, thickness: niceDefault(2), side: 'in', faces: seed?.faces ?? [] };
           break;
         case 'moveFace':
           draft = { ...base, type, mode: 'offset', distance: niceDefault(1), dir: 'normal', faces: seed?.faces ?? [] };
@@ -567,18 +595,25 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
         default:
           return;
       }
+      if (isScoped(draft)) draft = { ...draft, scope: scopeFor(draft, ps.features, result?.bodies ?? [], ps.hiddenParts) };
       setSelParts([]);
       setSelPlane(null);
       setEditing({ draft, isNew: true, index, pickPlane });
     },
-    [end, ps.features, hasBody, selPlane, selParts, result],
+    [end, ps.features, ps.hiddenParts, hasBody, selPlane, selParts, result],
   );
 
   const edit = (id: string) => {
     if (editingRef.current) return;
     const index = ps.features.findIndex((f) => f.id === id);
     if (index < 0) return;
-    setEditing({ draft: structuredClone(ps.features[index]), isNew: false, index });
+    const draft = structuredClone(ps.features[index]);
+    if (draft.type === 'shell' && !draft.side) {
+      // from before Shell was fixed: the dialog says where the wall really is, and OK keeps it there
+      draft.side = shellOutward(draft) ? 'out' : 'in';
+      delete draft.outward;
+    }
+    setEditing({ draft, isNew: false, index });
   };
 
   const setDraft = (fn: (d: Feature) => Feature) => setEditing((e) => (e ? { ...e, draft: fn(e.draft) } : e));
@@ -586,6 +621,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
   const accept = useCallback(() => {
     const ed = editingRef.current;
     if (!ed) return;
+    dropOpenSketch(psRef.current.id);
     commit((p) => {
       const features = [...p.features];
       let rollback = p.rollback;
@@ -597,7 +633,35 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     });
     setEditing(null);
   }, [commit]);
-  const cancel = useCallback(() => setEditing(null), []);
+  const cancel = useCallback(() => {
+    dropOpenSketch(psRef.current.id);
+    setEditing(null);
+  }, []);
+
+  // an unfinished sketch is kept as it is drawn, and picked up again after a reload or a look at another tab
+  useEffect(() => {
+    if (editing?.draft.type === 'sketch') keepOpenSketch(psRef.current, editing);
+  }, [editing]);
+  useEffect(() => {
+    const s = openSketchOf(psRef.current);
+    if (!s) return;
+    setEditing((cur) => cur ?? s);
+    onToastRef.current?.(`${s.draft.name} was not finished, so it is open again. Finish it, or cancel to drop the changes.`);
+  }, [ps.id]);
+
+  // undo and redo while a feature is open: a sketch has its own steps, other features have none
+  const [sketchSteps, setSketchSteps] = useState({ canUndo: false, canRedo: false });
+  const isOpen = !!editing;
+  useEffect(() => {
+    if (!isOpen) return;
+    const s: UndoScope = {
+      undo: () => sketcher.current?.undo(),
+      redo: () => sketcher.current?.redo(),
+      ...sketchSteps,
+    };
+    setUndoScope(s);
+    return () => setUndoScope(null);
+  }, [isOpen, sketchSteps]);
 
   /** Import STEP files as Import features at the rollback bar: their solids become parts to build on. */
   const importFiles = async (files: FileList | File[]) => {
@@ -643,6 +707,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       onHint,
       onToolChange: (tool, construction, conKind) => setSketchUi({ tool, construction, conKind }),
       onStatus: setSkStatus,
+      onSteps: (canUndo, canRedo) => setSketchSteps({ canUndo, canRedo }),
     });
     s.setShowConstraints(showConsRef.current);
     sketcher.current = s;
@@ -650,6 +715,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     return () => {
       s.dispose();
       sketcher.current = null;
+      setSketchSteps({ canUndo: false, canRedo: false });
       onHint('');
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -799,7 +865,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
           viewer.setCursor(l ? 'pointer' : '');
         } else if (draftType === 'shell') viewer.setCursor(pickFace(e) ? 'pointer' : '');
         else if (draftType === 'moveFace') viewer.setCursor(pickFace(e, MOVABLE) ? 'pointer' : '');
-        else if (draftType === 'boolean') viewer.setCursor(viewer.hitBody(e) ? 'pointer' : '');
+        else if (draftType === 'boolean' || SCOPED.has(draftType)) viewer.setCursor(viewer.hitBody(e) ? 'pointer' : '');
         else if (draftType === 'draft') {
           const neutral = pickFieldRef.current.draftField === 'neutral';
           viewer.setCursor(pickFace(e, neutral ? ['PLANE'] : DRAFTABLE) ? 'pointer' : '');
@@ -859,6 +925,12 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
         if (draftType === 'boolean') {
           const hit = viewer.hitBody(e);
           if (hit) toggleBooleanPart(hit.bodyId);
+          return true;
+        }
+        if (SCOPED.has(draftType!)) {
+          // the parts to add to, cut or intersect
+          const id = viewer.hitBody(e)?.bodyId;
+          if (id && id !== ed?.draft.id) setDraft((d) => (isScoped(d) && d.op !== 'new' ? { ...d, scope: toggleScope(d, id) } : d));
           return true;
         }
         if (draftType === 'draft') {
@@ -1077,6 +1149,25 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     const upd = (patch: Partial<Feature>) => setDraft((d) => ({ ...d, ...patch }) as Feature);
     let body: React.ReactNode = null;
     let canOk = true;
+    // extrude, revolve, sweep: which parts they change
+    const bodies = result?.bodies ?? [];
+    const setOp = (op: BodyOp) => isScoped(draft) && upd({ op, scope: scopeFor({ ...draft, op }, build.features, bodies, ps.hiddenParts) });
+    const pickProfile = (sketch: string) => isScoped(draft) && upd({ sketch, scope: scopeFor({ ...draft, sketch }, build.features, bodies, ps.hiddenParts) });
+    let scopeField: React.ReactNode = null;
+    if (isScoped(draft) && draft.op !== 'new') {
+      const names = draft.scope?.map(partName).join(', ');
+      const newest = bodies.filter((b) => b.id !== draft.id).at(-1);
+      scopeField = (
+        <>
+          <div className="fd-pick on">
+            <span>{draft.op === 'add' ? 'Add to' : draft.op === 'remove' ? 'Cut' : 'Intersect with'}</span>
+            <span className="v">{draft.scope ? names || 'Click parts in the view' : draft.op === 'remove' ? 'Every part it goes through' : newest ? partName(newest.id) : 'Click a part in the view'}</span>
+          </div>
+          {draft.op === 'remove' && draft.scope && <button className="link-btn" onClick={() => upd({ scope: undefined })}>Cut every part</button>}
+          {bodies.length > 1 && <div className="fd-note">{draft.op === 'remove' ? 'Click parts in the view to pick which ones are cut.' : 'Click another part in the view to change it.'}</div>}
+        </>
+      );
+    }
     switch (draft.type) {
       case 'import':
         body = (
@@ -1109,17 +1200,18 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       case 'extrude':
       case 'revolve': {
         const sketch = sketchesBefore.find((s) => s.id === draft.sketch);
-        canOk = !!sketch;
+        canOk = !!sketch && draft.scope?.length !== 0;
         body = (
           <>
             <Segmented<BodyOp>
               value={draft.op}
               options={[['new', 'New'], ['add', 'Add'], ['remove', 'Remove'], ['intersect', 'Intersect']]}
-              onChange={(op) => upd({ op })}
+              onChange={setOp}
             />
+            {scopeField}
             <label className="fd-field">
               <span>Sketch</span>
-              <select value={draft.sketch} onChange={(e) => upd({ sketch: e.target.value })}>
+              <select value={draft.sketch} onChange={(e) => pickProfile(e.target.value)}>
                 {!sketch && <option value="">Pick a sketch</option>}
                 {sketchesBefore.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </select>
@@ -1166,7 +1258,8 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
           <>
             <div className="fd-selection">{draft.faces.length ? `${draft.faces.length} face${draft.faces.length > 1 ? 's' : ''} to remove` : 'Click faces to remove'}</div>
             <LengthField label="Thickness" min={0} value={draft.thickness} onChange={(v) => upd({ thickness: v })} />
-            <label className="fd-check"><input type="checkbox" checked={!!draft.outward} onChange={(e) => upd({ outward: e.target.checked })} /> Thicken outward</label>
+            <label className="fd-check"><input type="checkbox" checked={shellOutward(draft)} onChange={(e) => upd({ side: e.target.checked ? 'out' : 'in' })} /> Thicken outward</label>
+            <div className="fd-note">{shellOutward(draft) ? 'The wall is added outside, so the part gets bigger.' : 'The wall is inside: the part keeps its outside size.'}</div>
           </>
         );
         break;
@@ -1215,17 +1308,18 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       }
       case 'sweep': {
         const paths = build.features.slice(0, editing.index).filter((f) => f.type === 'sketch' || f.type === 'helix');
-        canOk = !!draft.sketch && !!draft.path && draft.sketch !== draft.path;
+        canOk = !!draft.sketch && !!draft.path && draft.sketch !== draft.path && draft.scope?.length !== 0;
         body = (
           <>
             <Segmented<BodyOp>
               value={draft.op}
               options={[['new', 'New'], ['add', 'Add'], ['remove', 'Remove'], ['intersect', 'Intersect']]}
-              onChange={(op) => upd({ op })}
+              onChange={setOp}
             />
+            {scopeField}
             <label className="fd-field">
               <span>Profile</span>
-              <select value={draft.sketch} onChange={(e) => upd({ sketch: e.target.value })}>
+              <select value={draft.sketch} onChange={(e) => pickProfile(e.target.value)}>
                 {!draft.sketch && <option value="">Pick a sketch</option>}
                 {sketchesBefore.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </select>

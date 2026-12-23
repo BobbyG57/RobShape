@@ -34,7 +34,11 @@ A stripped-down, Onshape-style CAD tool in the browser, with a blue palette. A d
   Isolate, Zoom to selection, Export STEP), planes, empty space, sketch entities (the constraints that fit the selection,
   construction, offset, delete), feature list (Edit, Rename, Suppress, Roll to here), assembly instances, mates, connectors,
   groups, and tabs (Rename, Duplicate, Move, Delete). Menus live in `src/ui/ContextMenu.tsx`; each editor builds its item list.
-- Undo / redo (Ctrl+Z / Ctrl+Y), autosave in the browser (IndexedDB), download / open the document as JSON.
+- **Dimension** (D) sizes a line, circle or arc, or measures between two things: points, circle centres, lines, the origin
+  or edges of the part. Click both, then click where the text goes; crossing lines get an angle.
+- Add, Remove and Intersect (Extrude, Revolve, Sweep) change the parts you click. They start with the part the sketch is on.
+- Undo / redo (Ctrl+Z / Ctrl+Y; inside a sketch it steps through the sketch), an unfinished sketch comes back after a
+  reload, autosave in the browser (IndexedDB), download / open the document as JSON.
 - **Import**: STEP files keep their part names, colours and assembly tree, and repeated parts are read once. In a
   Part Studio, **Import STEP** adds an Import feature whose parts you can sketch on and build from; in an Assembly it
   places every part where the file had it. **Document menu > Import from Onshape** brings a whole Onshape document
@@ -93,7 +97,7 @@ Features point at faces and edges as `{b: part, f|e: index, s: signature}`. Open
 
 ## When a fillet, chamfer or shell fails
 
-The kernel works out why (`roundFailure` and `shellFailure` in `src/kernel/kernel.js`) and puts it in `status[id].cause`. A fillet or chamfer retries each picked edge on its own, so only the edges that fail turn red, and it searches for the largest size that works. A shell marks rounded faces no bigger than the wall and very small faces, searches for a wall that works, and tries the other direction. The feature dialog offers one-click fixes (Use radius 0.98 mm, Leave out the red edges, Use wall 0.96 mm, Shell inward). Diagnosis stops after about 4 s on big imported parts and is remembered, so later rebuilds don't pay for it again. `npm run test:failures` checks it.
+The kernel works out why (`roundFailure` and `shellFailure` in `src/kernel/kernel.js`) and puts it in `status[id].cause`. A fillet or chamfer retries each picked edge on its own, so only the edges that fail turn red, and it searches for the largest size that works. A shell marks rounded faces no bigger than the wall and very small faces, searches for a wall that works, and tries the other direction. The feature dialog offers one-click fixes (Use radius 0.98 mm, Leave out the red edges, Use wall 0.96 mm, Shell outward). Diagnosis stops after about 4 s on big imported parts and is remembered, so later rebuilds don't pay for it again. `npm run test:failures` checks it.
 
 Sketches do the same: when constraints and dimensions can't all hold, `findConflicts` in `src/partstudio/solver.ts` marks the unsatisfied ones and their lines red, the banner says "Over defined: N in conflict", and its button deletes the one whose removal fixes the sketch (what you just added or changed comes first). `npm run test:sketch` checks it.
 

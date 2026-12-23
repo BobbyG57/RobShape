@@ -57,6 +57,7 @@ export type SketchConstraint =
   | { id: string; t: 'equal'; e: string; f: string }
   /** tangent: line to circle/arc, or circle/arc to circle/arc (inner = one inside the other) */
   | { id: string; t: 'tangent'; e: string; f: string; inner?: boolean }
+  | DistanceDim
   /** a and b mirror each other about line e */
   | { id: string; t: 'symmetric'; a: PtRef; b: PtRef; e: string }
   /**
@@ -65,6 +66,13 @@ export type SketchConstraint =
    * at: text position relative to where the lines cross.
    */
   | { id: string; t: 'angle'; e: string; f: string; v: number; se: 1 | -1; sf: 1 | -1; s: 1 | -1; at?: Vec2 };
+
+/**
+ * Distance dimension between two things: points a and b (straight, or only across / up with dir), point a and
+ * line e, or parallel lines e and f. v in mm. s keeps the side: the sign of b - a, or which side of line e.
+ * at: text position relative to the middle of the span.
+ */
+export interface DistanceDim { id: string; t: 'distance'; a?: PtRef; b?: PtRef; e?: string; f?: string; dir?: 'h' | 'v'; v: number; s: 1 | -1; at?: Vec2 }
 
 interface FeatureBase {
   id: string;
@@ -86,7 +94,12 @@ export interface SketchFeature extends FeatureBase {
   show?: boolean;
 }
 export type BodyOp = 'new' | 'add' | 'remove' | 'intersect';
-export interface ExtrudeFeature extends FeatureBase {
+/**
+ * Parts that an Add, Remove or Intersect changes (part ids). Without it, Remove cuts every part, and Add and
+ * Intersect change the newest one, which is how features from before this existed keep building.
+ */
+export interface Scoped { scope?: string[] }
+export interface ExtrudeFeature extends FeatureBase, Scoped {
   type: 'extrude';
   sketch: string;
   depth: number;
@@ -94,7 +107,7 @@ export interface ExtrudeFeature extends FeatureBase {
   symmetric?: boolean;
   op: BodyOp;
 }
-export interface RevolveFeature extends FeatureBase {
+export interface RevolveFeature extends FeatureBase, Scoped {
   type: 'revolve';
   sketch: string;
   /** 'x' | 'y' (sketch axes) or the id of a sketch line */
@@ -118,9 +131,14 @@ export interface FilletFeature extends FeatureBase {
 export interface ShellFeature extends FeatureBase {
   type: 'shell';
   thickness: number;
+  /** where the wall goes: inside the part (it keeps its outside size) or added outside */
+  side?: 'in' | 'out';
+  /** shells from before `side`: these built the wrong way round and still do, so read shellOutward() instead */
   outward?: boolean;
   faces: FaceRef[];
 }
+/** Does this shell really add its wall outside? (The kernel has the same rule.) */
+export const shellOutward = (f: Pick<ShellFeature, 'side' | 'outward'>) => (f.side ? f.side === 'out' : !f.outward);
 /**
  * Move face (direct edit), for parts without history such as imports. offset: each face moves along
  * its own normal (positive = out of the material: a flat face moves out, a hole shrinks, a boss grows).
@@ -147,7 +165,7 @@ export interface PlaneFeature extends FeatureBase {
   offset: number;
 }
 /** Sweeps a sketch's regions along a path: another sketch's curves (one chain) or a helix. */
-export interface SweepFeature extends FeatureBase {
+export interface SweepFeature extends FeatureBase, Scoped {
   type: 'sweep';
   /** profile sketch */
   sketch: string;

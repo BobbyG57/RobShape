@@ -583,21 +583,33 @@ export function runCommand(doc: RsDocument, id: string, args: Args = {}, parts: 
   }
 }
 
-/** Commands matching a search ("bevel" finds Chamfer), best first: title, then alias, then id or description. */
+/**
+ * How well something matches what was typed: 0 is best, Infinity is no match. Title first, then other
+ * words for it (aliases), then words inside either, then the longer text. Every word typed must be found.
+ */
+export function searchRank(q: string, title: string, aliases: string[] = [], text = ''): number {
+  const s = norm(q).replace(/\s+/g, ' ');
+  if (!s) return 0;
+  const t = norm(title);
+  const al = aliases.map(norm);
+  if (t === s) return 0;
+  if (t.startsWith(s)) return 1;
+  if (al.includes(s)) return 2;
+  if (al.some((a) => a.startsWith(s))) return 3;
+  if (t.includes(s)) return 4;
+  if (s.length > 1 && al.some((a) => a.includes(s))) return 5;
+  const words = s.split(' ');
+  if (words.length > 1 && words.every((w) => t.includes(w) || al.some((a) => a.includes(w)))) return 6;
+  if (s.length > 2 && norm(text).includes(s)) return 7;
+  return Infinity;
+}
+
+/** Commands matching a search ("bevel" finds Chamfer), best first. */
 export function searchCommands(q: string): Command[] {
-  const s = norm(q);
-  if (!s) return COMMANDS;
-  const rank = (c: Command) => {
-    const t = norm(c.title);
-    if (t === s) return 0;
-    if (t.startsWith(s)) return 1;
-    if ((c.aliases ?? []).some((a) => norm(a) === s)) return 2;
-    if ((c.aliases ?? []).some((a) => norm(a).startsWith(s))) return 3;
-    if (t.includes(s)) return 4;
-    if (c.id.toLowerCase().includes(s) || norm(c.doc).includes(s)) return 5;
-    return 9;
-  };
-  return COMMANDS.map((c) => [rank(c), c] as const).filter(([r]) => r < 9).sort((a, b) => a[0] - b[0]).map(([, c]) => c);
+  return COMMANDS.map((c) => [searchRank(q, c.title, c.aliases, `${c.id} ${c.doc}`), c] as const)
+    .filter(([r]) => isFinite(r))
+    .sort((a, b) => a[0] - b[0])
+    .map(([, c]) => c);
 }
 
 /** A plain-text description of every command and its inputs (for `rs help` and for Claude). */

@@ -97,6 +97,12 @@ The kernel works out why (`roundFailure` and `shellFailure` in `src/kernel/kerne
 
 Sketches do the same: when constraints and dimensions can't all hold, `findConflicts` in `src/partstudio/solver.ts` marks the unsatisfied ones and their lines red, the banner says "Over defined: N in conflict", and its button deletes the one whose removal fixes the sketch (what you just added or changed comes first). `npm run test:sketch` checks it.
 
+## Command search
+
+Press **S** (or Ctrl+K, also while typing in a field) and type a few letters of a tool, or another word for it: "bevel" finds Chamfer, "project" finds Use / convert. Enter runs it. It covers the tools on the current toolbar, views, section and measure, features to edit, tabs, units and the document menu, with recently used tools first. In a sketch, picking a part tool such as Extrude finishes the sketch and starts the tool on it. Esc goes back to Select in a sketch, which used to be S.
+
+Whatever is on screen publishes its actions with `useSearchActions` (`src/commands/search.ts`); the shared `Toolbar` does it for every tool button, so a new tool shows up by itself. Other words for a tool go in its command's `aliases`, or in `TOOL_ALIASES` for sketch and assembly tools.
+
 ## Commands (for scripts and Claude)
 
 Every modeling tool is a named command in `src/commands/commands.ts` (`part.extrude`, `part.fillet`, `asm.mate`, `tab.rename`, ...) with typed inputs, aliases (bevel finds Chamfer) and its keyboard shortcut. The toolbar labels, icons and Shift+letter keys come from this list, and the same commands run three ways:

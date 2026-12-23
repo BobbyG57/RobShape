@@ -1,6 +1,7 @@
 import { formatLength, parseLength, parseNumber, useUnits } from '../model/units';
 import { createPortal } from 'react-dom';
 import { icons, type IconName } from '../components/icons';
+import { TOOL_ALIASES, useSearchActions } from '../commands/search';
 
 export interface ToolDef {
   id: string;
@@ -11,6 +12,10 @@ export interface ToolDef {
   soon?: boolean;
   disabled?: boolean;
   active?: boolean;
+  /** other words the command search finds it by; TOOL_ALIASES has the ones for tools that are not commands */
+  aliases?: string[];
+  /** why it is disabled, for the command search */
+  why?: string;
   /** Primary-coloured button with its label always shown (e.g. Finish sketch). */
   primary?: boolean;
   onClick?: () => void;
@@ -19,6 +24,19 @@ export interface ToolDef {
 /** Editor toolbar, rendered into the shared toolbar row by whichever tab is active. */
 /** compact: icons only (except primary buttons), for long toolbars such as the sketch tools. */
 export function Toolbar({ groups, target, compact }: { groups: ToolDef[][]; target: HTMLElement | null; compact?: boolean }) {
+  // every tool on the toolbar can also be run from the command search
+  useSearchActions(
+    'tools',
+    groups.flat().filter((t) => !t.soon && t.onClick).map((t) => ({
+      id: 'tool.' + t.id,
+      title: t.label,
+      icon: icons[t.icon],
+      shortcut: t.shortcut,
+      aliases: t.aliases ?? TOOL_ALIASES[t.id],
+      disabled: t.disabled ? (t.why ?? 'Not available right now') : undefined,
+      run: t.onClick!,
+    })),
+  );
   if (!target) return null;
   return createPortal(
     <>

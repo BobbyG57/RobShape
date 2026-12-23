@@ -506,7 +506,6 @@ export class Sketcher {
     else if (k === 'g' || k === 'r') this.setTool('rect');
     else if (k === 'c') this.setTool('circle');
     else if (k === 'd') this.setTool('dim');
-    else if (k === 's' && !e.shiftKey) this.setTool('select');
     else if (k === 'q') this.toggleConstruction();
     else if (k === 'h') this.constrain('h');
     else if (k === 'v') this.constrain('v');

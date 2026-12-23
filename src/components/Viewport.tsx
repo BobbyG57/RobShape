@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Viewer, type DisplayMode, type ViewName } from '../viewer/Viewer';
 import { icons } from './icons';
+import { useSearchActions } from '../commands/search';
 import { MeasurePanel, SectionPanel } from './ViewTools';
 import type { SectionDef } from '../viewer/section';
 
@@ -78,6 +79,14 @@ export function Viewport({ onReady, scope }: Props) {
     v.sectionListeners.add(l);
     return () => void v.sectionListeners.delete(l);
   }, [scope]);
+
+  useSearchActions('view', [
+    { id: 'view.fit', title: 'Zoom to fit', icon: icons.fit, shortcut: 'F', aliases: ['zoom extents', 'fit all'], quiet: true, run: () => viewer.current?.fit() },
+    ...VIEWS.map((v) => ({ id: 'view.' + v.id, title: v.label, icon: v.id === 'iso' ? icons.home : icons.viewNormal, shortcut: v.key, note: 'view', aliases: [`${v.label} view`], quiet: true, run: () => viewer.current?.setView(v.id) })),
+    { id: 'view.section', title: 'Section view', icon: icons.section, aliases: ['cut view', 'cross section', 'slice view'], quiet: true, run: () => setTool('section') },
+    { id: 'view.measure', title: 'Measure', icon: icons.measure, aliases: ['distance', 'ruler'], quiet: true, run: () => setTool('measure') },
+    ...MODES.map((m) => ({ id: 'view.' + m.id, title: m.label, icon: icons.display, note: 'display', aliases: ['display mode'], quiet: true, run: () => { setMode(m.id); viewer.current?.setDisplayMode(m.id); } })),
+  ]);
 
   return (
     <div className="viewport">

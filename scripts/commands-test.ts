@@ -1,5 +1,6 @@
 // Checks the command registry without the geometry kernel: npm run test:commands
 import { COMMANDS, runCommand, searchCommands, CommandError } from '../src/commands/commands';
+import { findActions, type SearchAction } from '../src/commands/search';
 import { blankDocument } from '../src/model/library';
 import type { PartStudio } from '../src/model/document';
 
@@ -22,6 +23,15 @@ const keys = COMMANDS.filter((c) => c.shortcut).map((c) => c.shortcut);
 check('shortcuts are unique', new Set(keys).size === keys.length, keys.join(' '));
 check('search "bevel" finds Chamfer first', searchCommands('bevel')[0]?.id === 'part.chamfer');
 check('search "pocket" finds Extrude', searchCommands('pocket')[0]?.id === 'part.extrude');
+
+const act = (id: string, title: string, more: Partial<SearchAction> = {}): SearchAction => ({ id, title, run: () => {}, ...more });
+const acts = [act('ext', 'Extrude', { disabled: 'busy', aliases: ['cut'] }), act('skf', 'Sketch fillet', { aliases: ['fillet'] }), act('fil', 'Fillet', { after: true }), act('fit', 'Zoom to fit', { quiet: true }), act('trim', 'Trim', { aliases: ['cut'] })];
+const found = (q: string, recent: string[] = []) => findActions(q, acts, recent).map((a) => a.id).join(' ');
+check('in a sketch, "fillet" finds Sketch fillet before Fillet', found('fillet') === 'skf fil', found('fillet'));
+check('tools that can run come before greyed ones', found('cut') === 'trim ext', found('cut'));
+check('nothing typed: recent first, quiet ones left out', found('', ['trim']) === 'trim ext skf', found('', ['trim']));
+check('words match in any order', found('fillet sketch') === 'skf');
+check('no match finds nothing', found('zzz') === '');
 
 let doc = blankDocument('Test');
 doc = runCommand(doc, 'part.sketch', { plane: 'Front', ents: [{ t: 'rect', p: [[0, 0], [2, 1]] }] }).doc;

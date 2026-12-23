@@ -29,6 +29,7 @@ import { Sketcher, entityLine, SKETCH_COLORS, type SketchStatus, type SketchTool
 import { FeatureList } from './FeatureList';
 import { applyProjections, applyRefFixes } from './linked';
 import { COMMANDS, FEATURE_TITLE, meta } from '../commands/commands';
+import { useSearchActions, type SearchAction } from '../commands/search';
 import { PLANE_LABEL, faceFrameOf, frameKey, frameMatrix, frameViewDir, isPlanarFace, planeFrame, planeMatrix, sketchFrameOf, sketchPlaneLabel } from './geometry';
 
 /** Feature names as the command list has them (src/commands/commands.ts). */
@@ -63,6 +64,8 @@ interface StartSeed {
   edges?: EdgeRef[];
   helix?: { edge?: EdgeRef; face?: FaceRef };
   parts?: string[];
+  /** the sketch to extrude or revolve, instead of the last one */
+  sketch?: string;
 }
 /** One-click fixes for a failed fillet, chamfer or shell, from what the kernel found (status.cause). */
 function quickFixes(draft: Feature, cause: FailureCause | undefined, upd: (patch: Partial<Feature>) => void) {
@@ -515,10 +518,10 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
           draft = { ...base, type, plane: target?.plane ?? 'XY', offset: 0, planeRef: target?.planeRef, face: target?.face, ents: [], cons: [] };
           break;
         case 'extrude':
-          draft = { ...base, type, sketch: lastSketch, depth: niceDefault(20), op, flip: false, symmetric: false };
+          draft = { ...base, type, sketch: seed?.sketch ?? lastSketch, depth: niceDefault(20), op, flip: false, symmetric: false };
           break;
         case 'revolve':
-          draft = { ...base, type, sketch: lastSketch, axis: 'y', angle: 360, op };
+          draft = { ...base, type, sketch: seed?.sketch ?? lastSketch, axis: 'y', angle: 360, op };
           break;
         case 'fillet':
           draft = { ...base, type, radius: niceDefault(2), edges: seed?.edges ?? [] };
@@ -998,7 +1001,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
   // names, icons and shortcuts come from the command list (src/commands/commands.ts), shared with the CLI and command search
   const tool = (cmd: string) => {
     const m = meta(cmd);
-    return { label: m.label, icon: m.icon as IconName, shortcut: m.shortcut };
+    return { label: m.label, icon: m.icon as IconName, shortcut: m.shortcut, aliases: m.aliases };
   };
   const draft = editing?.draft;
   const modelTools: ToolDef[][] = ([
@@ -1024,13 +1027,13 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       { id: 'helix', ...tool('part.helix'), onClick: () => start('helix') },
     ],
     [{ id: 'import', label: importing ? `Importing ${importing}…` : 'Import STEP', icon: 'import', disabled: !!importing, onClick: () => stepInput.current?.click() }],
-  ] as ToolDef[][]).map((g) => g.map((t) => ({ ...t, active: draft?.type === t.id, disabled: t.disabled || (!!editing && !t.soon) })));
+  ] as ToolDef[][]).map((g) => g.map((t) => ({ ...t, active: draft?.type === t.id, disabled: t.disabled || (!!editing && !t.soon), why: editing ? `Finish or cancel ${editing.draft.name} first` : undefined })));
 
   const sk = sketcher.current;
   const setTool = (t: SketchTool) => sk?.setTool(t);
   const sketchTools: ToolDef[][] = [
     [
-      { id: 'select', label: 'Select', icon: 'select', shortcut: 'S', active: sketchUi.tool === 'select', onClick: () => setTool('select') },
+      { id: 'select', label: 'Select', icon: 'select', shortcut: 'Esc', active: sketchUi.tool === 'select', onClick: () => setTool('select') },
     ],
     [
       { id: 'line', label: 'Line', icon: 'line', shortcut: 'L', active: sketchUi.tool === 'line', onClick: () => setTool('line') },
@@ -1064,6 +1067,40 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     ],
     [{ id: 'finish', label: 'Finish sketch', icon: 'finish', shortcut: 'Enter', primary: true, onClick: accept }],
   ];
+
+  // ---------- command search ----------
+  // while sketching, picking a part tool finishes the sketch and starts that tool on it
+  const startNext = useRef<{ type: FeatureType; sketch: string } | null>(null);
+  useEffect(() => {
+    if (editing || !startNext.current) return;
+    const { type, sketch } = startNext.current;
+    startNext.current = null;
+    startRef.current(type, { sketch });
+  }, [editing]);
+  useSearchActions('editor', [
+    ...(isSketching
+      ? [
+          ...modelTools.flat().filter((t) => t.id !== 'sketch' && t.id !== 'import').map((t): SearchAction => ({
+            id: 'tool.' + t.id,
+            title: t.label,
+            icon: icons[t.icon],
+            aliases: t.aliases,
+            note: 'finishes this sketch',
+            after: true,
+            run: () => { startNext.current = { type: t.id as FeatureType, sketch: editing!.draft.id }; accept(); },
+          })),
+          { id: 'sketch.constraints', title: showCons ? 'Hide constraints' : 'Show constraints', icon: showCons ? icons.eyeOff : icons.eye, quiet: true, run: () => setShowCons(!showCons) },
+          { id: 'sketch.dim', title: fade ? 'Show parts normally' : 'Dim parts', icon: icons.display, aliases: ['fade'], quiet: true, run: () => setFade(!fade) },
+        ]
+      : []),
+    ...(editing
+      ? []
+      : [
+          ...ps.features.map((f): SearchAction => ({ id: 'feature.' + f.id, title: `Edit ${f.name}`, icon: icons[f.type], aliases: [f.name], note: 'feature', quiet: true, after: true, run: () => edit(f.id) })),
+          { id: 'part.showAll', title: 'Show all parts', icon: icons.eye, aliases: ['unhide'], quiet: true, disabled: ps.hiddenParts?.length ? undefined : 'No parts are hidden', run: () => setPartsHidden('all', false) },
+          { id: 'part.exportStep', title: selParts.length ? 'Export selected parts as STEP' : 'Export all parts as STEP', icon: icons.download, aliases: ['save step', 'download step', 'stp'], disabled: hasBody && !exporting ? undefined : 'No parts to export', run: () => void exportStep() },
+        ]),
+  ]);
 
   // ---------- dialog ----------
   const status = draft ? (PICKS_GEOMETRY.has(draft.type) ? preview : result)?.status[draft.id] : undefined;
@@ -1455,7 +1492,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
             sel.ents > 0 && { label: 'Delete', icon: icons.trash, hint: 'Del', danger: true, onSelect: () => s.deleteSelected() },
           ]
         : [
-            tool('select', 'Select', 'select', 'S'),
+            tool('select', 'Select', 'select', 'Esc'),
             tool('line', 'Line', 'line', 'L'),
             tool('rect', 'Rectangle', 'rect', 'G'),
             tool('circle', 'Circle', 'circle', 'C'),

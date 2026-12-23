@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { icons } from './icons';
+import { ONLINE } from '../model/hooks';
 import { agoText, backupAll, chooseBackupFolder, resumeBackups, turnOffBackups, useBackupStatus } from '../model/backup';
 
 /**
@@ -33,7 +34,7 @@ export function BackupChip() {
   }
 
   const chip =
-    s.state === 'off' ? { cls: 'busy', text: 'Backups off', title: 'Your documents live only in this browser. Click to back them up to a folder on this computer.' }
+    s.state === 'off' ? { cls: 'busy', text: 'Backups off', title: `${ONLINE ? 'Documents are saved online.' : 'Your documents live only in this browser.'} Click to back them up to a folder on this computer.` }
     : s.state === 'paused' ? { cls: 'busy', text: 'Backup paused', title: `Click to allow writing to "${s.folder}" again. Browsers ask after a restart.` }
     : s.state === 'error' ? { cls: 'bad', text: 'Backup failed', title: s.error }
     : { cls: 'ok', text: s.busy ? 'Backing up…' : 'Backed up', title: `Backing up to "${s.folder}", last ${agoText(s.last)}` };
@@ -53,7 +54,7 @@ export function BackupChip() {
           {s.state === 'off' ? (
             <>
               <p className="backup-note">
-                Documents are kept only in this browser. Pick a folder on your computer and RobShape writes a .robshape file for each
+                {ONLINE ? 'Documents are saved online.' : 'Documents are kept only in this browser.'} Pick a folder on your computer and RobShape writes a .robshape file for each
                 document whenever it changes, plus one copy per day in a History folder.
               </p>
               <button onClick={() => { setOpen(false); void chooseBackupFolder(); }}>{icons.download} Choose backup folder…</button>

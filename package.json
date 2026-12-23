@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -p . && vite build",
+    "build:online": "tsc -p . && vite build --mode online",
     "preview": "vite preview",
     "typecheck": "tsc -p .",
     "test:kernel": "node scripts/kernel-test.mjs",

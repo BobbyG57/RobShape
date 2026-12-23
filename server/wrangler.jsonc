@@ -1,0 +1,21 @@
+{
+  // RobShape's online home: the built app plus its storage, as one Cloudflare Worker.
+  // Everything here runs on the Workers Free plan, which stops at its limits instead of billing.
+  // Turning it on: docs/online-saving.md
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "robshape",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "../dist",
+    "run_worker_first": ["/api/*"]
+  },
+  // SQLite-backed Durable Objects are the only kind the free plan has
+  "durable_objects": {
+    "bindings": [
+      { "name": "LIBRARY", "class_name": "LibraryStore" },
+      { "name": "FILES", "class_name": "FileStore" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LibraryStore", "FileStore"] }]
+}

@@ -1,0 +1,6 @@
+.online-banner { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; padding: 10px 14px; font-size: 13px; line-height: 1.45; color: var(--rs-gray-700); background: var(--rs-blue-50); border: 1px solid var(--rs-blue-100); border-radius: 6px; }
+.online-banner .btn { flex: none; }
+.online-badge { flex: none; margin-left: 8px; padding: 1px 7px; font-size: 11px; font-weight: 400; white-space: nowrap; color: var(--rs-blue-700); background: var(--rs-blue-50); border: 1px solid var(--rs-blue-100); border-radius: 9px; }
+.online-badge.muted { color: var(--rs-text-muted); background: var(--rs-gray-50); border-color: var(--rs-border); }
+.view-only { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; max-width: 80%; padding: 7px 10px 7px 14px; font-size: 12.5px; color: var(--rs-gray-700); background: white; border: 1px solid var(--rs-blue-200); border-radius: 6px; box-shadow: var(--rs-shadow); z-index: 7; }
+.view-only ~ .toast { top: 62px; }

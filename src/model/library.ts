@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { emptyAssembly, emptyPartStudio, normalizeDocument, starterDocument, uid, type RsDocument } from './document';
 import { lastUnits } from './units';
 import { idb } from './idb.js';
-import { listVersions, setVersions } from './versions';
+import { forgetVersions, listVersions, setVersions } from './versions';
+import { hooks, ONLINE } from './hooks';
 
 /**
  * The documents library behind the home page: every document the browser holds, the folders
@@ -70,6 +71,7 @@ async function readLibrary(): Promise<Library> {
   // First run of the library: move the old single document in, or start with the sample.
   const now = Date.now();
   const lib: Library = { version: 1, folders: [], docs: [] };
+  if (ONLINE) return lib; // a new browser starts with what is online, not with a sample
   let doc: RsDocument;
   try {
     const old = await idb<unknown>('docs', 'readonly', (s) => s.get('current'));
@@ -90,14 +92,25 @@ export function loadLibrary(): Promise<Library> {
   return loading;
 }
 
-/** Change the library: fn gets a copy to edit in place. Saved, then every subscriber is told. */
-export async function updateLibrary(fn: (l: Library) => void): Promise<Library> {
+/** Show a library another browser tab just saved (online saving keeps tabs in step, see src/cloud/sync.ts). */
+export function adoptLibrary(next: Library) {
+  cache = next;
+  listeners.forEach((l) => l(next));
+}
+
+/**
+ * Change the library: fn gets a copy to edit in place. Saved, then every subscriber is told.
+ * fromServer: the change came from online saving, so it is not sent back there.
+ */
+export async function updateLibrary(fn: (l: Library) => void, fromServer = false): Promise<Library> {
   const cur = await loadLibrary();
   const next: Library = { version: 1, folders: cur.folders.map((f) => ({ ...f })), docs: cur.docs.map((d) => ({ ...d })) };
   fn(next);
   cache = next;
   listeners.forEach((l) => l(next));
   await idb('docs', 'readwrite', (s) => s.put(next, LIB_KEY)).catch(() => undefined);
+  if (!fromServer) await hooks.libraryChanged?.(cur, next);
+  hooks.librarySaved?.(next);
   return next;
 }
 
@@ -113,6 +126,12 @@ export function useLibrary(): Library | null {
 
 // ---- documents ----
 export async function loadDoc(id: string): Promise<RsDocument | null> {
+  await hooks.beforeRead?.(id);
+  return localDoc(id);
+}
+
+/** The copy of a document this browser holds, without asking the server for a newer one. */
+export async function localDoc(id: string): Promise<RsDocument | null> {
   try {
     const raw = await idb<unknown>('docs', 'readonly', (s) => s.get(docKey(id)));
     return raw ? normalizeDocument(raw) : null;
@@ -121,9 +140,15 @@ export async function loadDoc(id: string): Promise<RsDocument | null> {
   }
 }
 
+/** Replace this browser's copy with the server's. */
+export async function putServerDoc(id: string, doc: RsDocument) {
+  await idb('docs', 'readwrite', (s) => s.put(doc, docKey(id)));
+}
+
 /** Save a document's JSON and bring its library entry (name, modified time, tab counts, thumbnail) up to date. */
 export async function saveDoc(id: string, doc: RsDocument, extra: { thumb?: string; touch?: boolean } = {}) {
   await idb('docs', 'readwrite', (s) => s.put(doc, docKey(id))).catch(() => undefined);
+  await hooks.docChanged?.(id);
   await updateLibrary((l) => {
     const m = l.docs.find((d) => d.id === id);
     if (!m) return;
@@ -161,7 +186,10 @@ export async function markOpened(id: string) {
 
 export async function renameDoc(id: string, name: string) {
   const doc = await loadDoc(id);
-  if (doc) await idb('docs', 'readwrite', (s) => s.put({ ...doc, name }, docKey(id))).catch(() => undefined);
+  if (doc) {
+    await idb('docs', 'readwrite', (s) => s.put({ ...doc, name }, docKey(id))).catch(() => undefined);
+    await hooks.docChanged?.(id);
+  }
   await updateLibrary((l) => {
     const m = l.docs.find((d) => d.id === id);
     if (m) m.name = name;
@@ -201,11 +229,11 @@ export function folderPath(lib: Library, id: string | null): Folder[] {
 }
 
 /** Delete documents for good, and any imported STEP data no other document still uses. */
-export async function deleteForever(ids: string[]) {
+export async function deleteForever(ids: string[], fromServer = false) {
   const gone = new Set(ids);
   const lib = await loadLibrary();
   const dropImports = new Set<string>();
-  const used = async (id: string) => [await loadDoc(id), ...(await listVersions(id)).map((v) => v.doc)].flatMap((d) => d?.imports.map((f) => f.id) ?? []);
+  const used = async (id: string) => [await localDoc(id), ...(await listVersions(id)).map((v) => v.doc)].flatMap((d) => d?.imports.map((f) => f.id) ?? []);
   for (const id of ids) (await used(id)).forEach((f) => dropImports.add(f));
   for (const d of lib.docs) {
     if (gone.has(d.id) || !dropImports.size) continue;
@@ -213,7 +241,8 @@ export async function deleteForever(ids: string[]) {
   }
   for (const id of ids) {
     await idb('docs', 'readwrite', (s) => s.delete(docKey(id))).catch(() => undefined);
-    await setVersions(id, []);
+    await setVersions(id, [], true);
+    forgetVersions(id);
   }
   for (const f of dropImports) {
     await idb('imports', 'readwrite', (s) => s.delete(f)).catch(() => undefined);
@@ -221,5 +250,5 @@ export async function deleteForever(ids: string[]) {
   }
   await updateLibrary((l) => {
     l.docs = l.docs.filter((d) => !gone.has(d.id));
-  });
+  }, fromServer);
 }

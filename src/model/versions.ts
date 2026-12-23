@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { normalizeDocument, uid, type RsDocument } from './document';
 import { idb } from './idb.js';
+import { hooks } from './hooks';
 
 /**
  * Named versions of a document, like Onshape's: a frozen copy you can go back to.
@@ -32,13 +33,20 @@ export async function listVersions(docId: string): Promise<Version[]> {
   return list;
 }
 
-/** Replace a document's whole version list (used when a .robshape file brings its versions along). */
-export async function setVersions(docId: string, list: Version[]) {
+/** Read the list from storage again next time. */
+export const forgetVersions = (docId: string) => void cache.delete(docId);
+
+/**
+ * Replace a document's whole version list (used when a .robshape file brings its versions along).
+ * fromServer: the list came from online saving, so it is not sent back there.
+ */
+export async function setVersions(docId: string, list: Version[], fromServer = false) {
   const sorted = [...list].sort((a, b) => b.created - a.created);
   cache.set(docId, sorted);
   listeners.get(docId)?.forEach((l) => l(sorted));
   if (sorted.length) await idb('docs', 'readwrite', (s) => s.put(sorted, key(docId))).catch(() => undefined);
   else await idb('docs', 'readwrite', (s) => s.delete(key(docId))).catch(() => undefined);
+  if (!fromServer) await hooks.versionsChanged?.(docId);
 }
 
 /** Freeze the document as it is now under a name. */

@@ -23,7 +23,9 @@ import { edgeSig, faceSig } from '../src/kernel/refs.js';
 import { describeCommands, findTab, runCommand, CommandError, type PartName } from '../src/commands/commands';
 import { encodeDocFile, parseDocFile, type DocFile } from '../src/model/docFile';
 import { blankDocument } from '../src/model/library';
-import type { Feature, PartStudio } from '../src/model/document';
+import { findConnector, updateMateRefs, type PartNow } from '../src/assembly/mateRefs';
+import type { MeshPart } from '../src/kernel/types';
+import type { Assembly, Feature, MateRef, PartStudio, RsDocument } from '../src/model/document';
 
 const argv = process.argv.slice(2);
 const flag = (name: string) => {
@@ -72,6 +74,42 @@ async function build(f: DocFile, ps: PartStudio) {
 function adoptFixes(ps: PartStudio, status: Record<string, { fixed?: Feature }>): PartStudio {
   const features = ps.features.map((ft) => status[ft.id]?.fixed ?? ft);
   return features.some((x, i) => x !== ps.features[i]) ? { ...ps, features } : ps;
+}
+
+type Meshes = Map<string, PartNow>;
+/** Parts of the given Part Studios as an assembly sees them, by "tab part". */
+async function partsNow(f: DocFile, doc: RsDocument, tabs: Set<string>): Promise<Meshes> {
+  const out: Meshes = new Map();
+  for (const ps of doc.tabs) {
+    if (ps.kind !== 'partStudio' || !tabs.has(ps.id)) continue;
+    const r = await build({ ...f, doc }, ps);
+    const complete = ps.rollback == null && ps.features.every((ft) => r.status[ft.id]?.ok && !ft.suppressed);
+    for (const mesh of meshBodies(r.bodies) as MeshPart[]) out.set(`${ps.id} ${mesh.id}`, { mesh, current: true, complete });
+    for (const b of r.bodies) try { b.shape.delete(); } catch { /* freed */ }
+  }
+  return out;
+}
+const assemblies = (doc: RsDocument) => doc.tabs.filter((t): t is Assembly => t.kind === 'assembly' && t.mates.length + t.connectors.length > 0);
+/** Part Studios whose parts the assemblies with mates use. */
+const matedStudios = (doc: RsDocument) => new Set(assemblies(doc).flatMap((t) => t.instances.flatMap((i) => (i.source.kind === 'studio' ? [i.source.tab] : []))));
+const lookup = (parts: Meshes) => (i: { source: Assembly['instances'][number]['source'] }) => (i.source.kind === 'studio' ? parts.get(`${i.source.tab} ${i.source.part}`) : undefined);
+/** Some mate reference has no signature yet (older files, or mates made by a command). */
+const unsigned = (doc: RsDocument) => assemblies(doc).some((t) => t.mates.some((m) => [m.a, m.b].some((r) => !r.s && /^[ef]\d/.test(r.conn))) || t.connectors.some((c) => (c.frame ? !c.anchor : !c.s && /^[ef]\d/.test(c.base))));
+
+/** Mates whose face or edge is gone, one line each. */
+function lostMates(doc: RsDocument, parts: Meshes) {
+  const lines: string[] = [];
+  for (const t of assemblies(doc)) {
+    const isLost = (r: MateRef) => {
+      const inst = t.instances.find((i) => i.id === r.inst);
+      const mc = r.conn.startsWith('mc:') ? t.connectors.find((c) => c.id === r.conn.slice(3)) : undefined;
+      const mesh = inst && lookup(parts)(inst)?.mesh;
+      if (!mesh || mc?.frame) return false;
+      return !(mc ? findConnector(mesh, mc.base, mc.s) : findConnector(mesh, r.conn, r.s));
+    };
+    for (const m of t.mates) if (isLost(m.a) || isLost(m.b)) lines.push(`  mate ${m.name} in ${t.name}: Missing item, its face or edge is gone. Mate it again.`);
+  }
+  return lines;
 }
 
 const fmt = (a?: number[]) => (a ? `(${a.map((v) => +v.toFixed(3)).join(', ')})` : '');
@@ -141,6 +179,8 @@ async function run(path: string, id: string, json: string | undefined) {
       }
     }
   }
+  // sign mates made before signatures existed on the parts as they were, so they survive this command
+  if (unsigned(f.doc)) f.doc = updateMateRefs(f.doc, lookup(await partsNow(f, f.doc, matedStudios(f.doc)))) ?? f.doc;
   let res;
   try {
     res = runCommand(f.doc, id, args, parts);
@@ -162,9 +202,17 @@ async function run(path: string, id: string, json: string | undefined) {
     if (Object.values(r.status).some((s) => !(s as { ok: boolean }).ok)) failed = true;
     for (const b of r.bodies) try { b.shape.delete(); } catch { /* freed */ }
   }
+  const mated = matedStudios(doc);
+  if (mated.size && (touched.some((t) => mated.has(t.id)) || unsigned(doc))) {
+    const now = await partsNow(f, doc, mated);
+    doc = updateMateRefs(doc, lookup(now)) ?? doc;
+    const lost = lostMates(doc, now);
+    lost.forEach(out);
+    if (lost.length) failed = true;
+  }
   await save(target, { ...f, doc });
   if (res!.created) out(`created ${res!.created.kind} "${res!.created.name}" (${res!.created.id})`);
-  out(`saved ${target}${failed ? ' (some features failed: see above)' : ''}`);
+  out(`saved ${target}${failed ? ' (something failed: see above)' : ''}`);
 }
 
 async function main() {

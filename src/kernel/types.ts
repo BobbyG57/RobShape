@@ -11,6 +11,8 @@ export interface Connector {
   face?: number;
   /** Edge index the connector sits on (circular edges). */
   edge?: number;
+  /** Radius of that circular edge, or of the cylinder (mm). */
+  r?: number;
   /** Kept only so mates saved by older versions still resolve; not offered when picking. */
   legacy?: boolean;
 }
@@ -32,6 +34,11 @@ export interface MeshPart {
   /** per edge: its two faces meet tangentially (cannot be filleted itself) */
   edgeSmooth?: boolean[];
   connectors: Connector[];
+  /**
+   * The part's box, on Part Studio parts only: mates use it to find their connectors again after the part is
+   * edited (assembly/mateRefs.ts). Absent on imported files, which never change.
+   */
+  box?: { lo: number[]; size: number[]; diag: number };
   /** Colour from an imported file (r, g, b in 0..1, sRGB). */
   color?: [number, number, number];
 }

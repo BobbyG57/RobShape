@@ -9,10 +9,12 @@ import {
   sourceKey,
   uid,
   type Assembly,
+  type ConnSig,
   type Group,
   type Instance,
   type Mate,
   type MateConnector,
+  type MateRef,
   type MateType,
   type RsDocument,
 } from '../model/document';
@@ -24,6 +26,7 @@ import { DialogFrame, LengthField, NumberField, Segmented, Toolbar, type ToolDef
 import { Filter, Section } from '../ui/ListParts';
 import { ContextMenu, useContextMenu, type MenuItem } from '../ui/ContextMenu';
 import { connFrame, dofFrame, dofLabel, explicitConnector, MATE_DOF, solve, type ConnLookup, type Solved } from './solver';
+import { findConnector, frameNow } from './mateRefs';
 
 export const MATE_LABEL: Record<MateType, string> = { fastened: 'Fastened', revolute: 'Revolute', slider: 'Slider', planar: 'Planar' };
 const DOF_LIMITS: Partial<Record<MateType, { min: number; max: number; unit: string; label: string }>> = {
@@ -120,24 +123,27 @@ export function AssemblyEditor(p: Props) {
     if (mcDraft) list = mcDraft.isNew ? [...list, mcDraft.mc] : list.map((c) => (c.id === mcDraft.mc.id ? mcDraft.mc : c));
     return new Map(list.filter((c) => !c.suppressed).map((c) => [c.id, c]));
   }, [asmConnectors, mcDraft]);
+  /** A part's own connector, found again by its signature when the part was edited (mateRefs.ts). */
   const implicitConn = useCallback(
-    (instId: string, connId: string) => {
+    (instId: string, connId: string, sig?: ConnSig) => {
       const inst = byId.get(instId);
-      return inst ? meshOf(inst)?.connectors.find((c) => c.id === connId) : undefined;
+      const mesh = inst && meshOf(inst);
+      return mesh ? findConnector(mesh, connId, sig) : undefined;
     },
     [byId, meshOf],
   );
   const conn: ConnLookup = useCallback(
-    (instId, connId) => {
+    ({ inst: instId, conn: connId, s }) => {
       if (connId.startsWith('mc:')) {
         const mc = mcs.get(connId.slice(3));
         if (!mc || mc.inst !== instId) return undefined;
-        const base = mc.frame ? { id: 'frame', name: mc.name, ...mc.frame } : implicitConn(instId, mc.base);
+        const inst = byId.get(instId);
+        const base = mc.frame ? { id: 'frame', name: mc.name, ...frameNow(inst ? meshOf(inst) : null, mc) } : implicitConn(instId, mc.base, mc.s);
         return base ? explicitConnector(mc, base) : undefined;
       }
-      return implicitConn(instId, connId);
+      return implicitConn(instId, connId, s);
     },
-    [mcs, implicitConn],
+    [mcs, implicitConn, byId, meshOf],
   );
   const mates = useMemo(() => {
     if (!draft || !draft.m.a?.inst || !draft.m.b?.inst) return asm.mates.filter((m) => !draft || draft.isNew || m.id !== draft.m.id);
@@ -156,7 +162,7 @@ export function AssemblyEditor(p: Props) {
   const bake = (a: Assembly, s: Solved) => ({ ...a, instances: a.instances.map((i) => ({ ...i, T: s.world.get(i.id)?.toArray() ?? i.T })) });
 
   // ---------- viewport bodies ----------
-  const objectKey = asm.instances.map((i) => i.id + '=' + sourceKey(i.source) + (meshOf(i) ? '' : '?')).join('|');
+  const objectKey = asm.instances.map((i) => i.id + '=' + sourceKey(i.source) + '=' + meshKey(meshOf(i))).join('|');
   const objects = useMemo(
     () =>
       asm.instances.flatMap((inst) => {
@@ -232,7 +238,7 @@ export function AssemblyEditor(p: Props) {
       if (!implicit.length) implicit = live;
     } else implicit = mesh.connectors;
     if (!withExplicit) return implicit;
-    const explicit = [...mcs.values()].filter((mc) => mc.inst === instId).flatMap((mc) => conn(instId, 'mc:' + mc.id) ?? []);
+    const explicit = [...mcs.values()].filter((mc) => mc.inst === instId).flatMap((mc) => conn({ inst: instId, conn: 'mc:' + mc.id }) ?? []);
     return [...explicit, ...implicit];
   };
   const pickConnector = (e: PointerEvent, withExplicit: boolean): HoverConn | null => {
@@ -263,9 +269,9 @@ export function AssemblyEditor(p: Props) {
   useEffect(() => {
     const g = new THREE.Group();
     const triads: { t: THREE.Group; base: THREE.Matrix4; px: number }[] = [];
-    const show = (ref: { inst: string; conn: string } | null | undefined, color: number, px = 45, opacity = 1) => {
+    const show = (ref: MateRef | null | undefined, color: number, px = 45, opacity = 1) => {
       if (!ref?.inst || !ref.conn) return;
-      const c = conn(ref.inst, ref.conn);
+      const c = conn(ref);
       const W = solved.world.get(ref.inst);
       if (!c || !W) return;
       const t = makeTriad(color, opacity);
@@ -371,7 +377,7 @@ export function AssemblyEditor(p: Props) {
         if (!mc.picking) return true;
         const h = pickConnector(e, false);
         if (h) {
-          setMcDraft({ ...mc, picking: false, mc: { ...mc.mc, inst: h.inst, base: h.conn, frame: undefined } });
+          setMcDraft({ ...mc, picking: false, mc: { ...mc.mc, inst: h.inst, base: h.conn, s: undefined, frame: undefined, anchor: undefined } });
           setHoverConn(null);
         }
         return true;
@@ -815,10 +821,17 @@ export function AssemblyEditor(p: Props) {
   const q = filter.trim().toLowerCase();
   const match = (s: string) => !q || s.toLowerCase().includes(q);
   const instName = (id: string) => byId.get(id)?.name ?? 'Missing';
-  const connName = (ref: { inst: string; conn: string }) => {
+  const connName = (ref: MateRef) => {
     if (!ref.inst) return null;
-    const c = conn(ref.inst, ref.conn);
-    return `${instName(ref.inst)}: ${c?.name ?? 'missing connector'}`;
+    const c = conn(ref);
+    return `${instName(ref.inst)}: ${c?.name ?? 'Missing item'}`;
+  };
+  /** Why a mate is broken: which part lost the face or edge the mate was on. */
+  const mateProblem = (m: Mate) => {
+    const lost = [m.a, m.b].filter((r) => { const i = byId.get(r.inst); return i && meshOf(i) && !conn(r); });
+    return lost.length
+      ? `Missing item: the mate's face or edge on ${lost.map((r) => instName(r.inst)).join(' and ')} is gone after an edit. Edit the mate and pick it again.`
+      : 'A part of this mate is missing or still building.';
   };
 
   let dialog: React.ReactNode = null;
@@ -842,7 +855,7 @@ export function AssemblyEditor(p: Props) {
         canOk={!!m.a.inst && !!m.b.inst}
         onOk={acceptMate}
         onCancel={cancelMate}
-        error={st === 'conflict' ? 'This mate fights another mate or a fixed part. It will be flagged as an error.' : st === 'invalid' && m.a.inst && m.b.inst ? 'A connector of this mate is missing.' : undefined}
+        error={st === 'conflict' ? 'This mate fights another mate or a fixed part. It will be flagged as an error.' : st === 'invalid' && m.a.inst && m.b.inst ? mateProblem(m) : undefined}
       >
         <Segmented<MateType>
           value={m.type}
@@ -900,7 +913,7 @@ export function AssemblyEditor(p: Props) {
       <DialogFrame icon="mateConnector" name={mc.name} onName={(name) => updMc({ name })} canOk={!!mc.base} onOk={acceptMateConnector} onCancel={cancelMateConnector}>
         <button className={'fd-pick' + (mcDraft.picking ? ' on' : '')} onClick={() => setMcDraft({ ...mcDraft, picking: true })}>
           <span><i className="swatch" style={{ background: '#2b6fdb' }} />Origin</span>
-          <span className="v">{mc.frame ? 'Imported position (click a point to replace it)' : mc.base ? connName({ inst: mc.inst, conn: mc.base }) : mcDraft.picking ? 'Click a point on a part' : 'Not selected'}</span>
+          <span className="v">{mc.frame ? 'Imported position (click a point to replace it)' : mc.base ? connName({ inst: mc.inst, conn: mc.base, s: mc.s }) : mcDraft.picking ? 'Click a point on a part' : 'Not selected'}</span>
         </button>
         <div className="fd-row">
           <button className={'btn small' + (mc.flip ? ' on' : '')} onClick={() => updMc({ flip: !mc.flip })}>{icons.flip} Flip primary</button>
@@ -1166,7 +1179,7 @@ export function AssemblyEditor(p: Props) {
                       onDoubleClick={() => renaming !== m.id && editMate(m.id)}
                       onContextMenu={(e) => { e.preventDefault(); mateMenu(e.nativeEvent, m.id); }}
                       onPointerEnter={() => setListHover([m.a.inst, m.b.inst])}
-                      title={st === 'conflict' ? 'Over-constrained: this mate closes a loop that does not fit' : st === 'invalid' ? 'A referenced part or connector is missing' : `${instName(m.a.inst)} ↔ ${instName(m.b.inst)}`}>
+                      title={st === 'conflict' ? 'Over-constrained: this mate closes a loop that does not fit' : st === 'invalid' ? mateProblem(m) : `${instName(m.a.inst)} ↔ ${instName(m.b.inst)}`}>
                       <span className="fl-icon">{icons[m.type]}</span>
                       {renaming === m.id ? renameInput(m.name, (name) => commitAsm((a) => ({ ...a, mates: a.mates.map((x) => (x.id === m.id ? { ...x, name } : x)) }))) : <span className="fl-name">{m.name}</span>}
                       {bad && <span className="fl-err">!</span>}
@@ -1198,7 +1211,7 @@ export function AssemblyEditor(p: Props) {
               {asmConnectors.length > 0 && (
                 <Section title="Mate connectors" count={asmConnectors.length}>
                   {connectorsShown.map((c) => (
-                    <div key={c.id} className={'fl-row' + (mcDraft?.mc.id === c.id ? ' selected' : '') + (c.suppressed ? ' suppressed' : '') + (conn(c.inst, 'mc:' + c.id) || c.suppressed ? '' : ' error')}
+                    <div key={c.id} className={'fl-row' + (mcDraft?.mc.id === c.id ? ' selected' : '') + (c.suppressed ? ' suppressed' : '') + (conn({ inst: c.inst, conn: 'mc:' + c.id }) || c.suppressed ? '' : ' error')}
                       onDoubleClick={() => renaming !== c.id && editMateConnector(c.id)}
                       onContextMenu={(e) => { e.preventDefault(); connectorMenu(e.nativeEvent, c.id); }}
                       onPointerEnter={() => setListHover([c.inst])}
@@ -1256,6 +1269,15 @@ export function AssemblyEditor(p: Props) {
       <ContextMenu menu={ctx.menu} onClose={ctx.close} />
     </>
   );
+}
+
+/** A number per mesh, so a part's view is rebuilt when a new mesh arrives for it. */
+const meshKeys = new WeakMap<MeshPart, number>();
+let lastMeshKey = 0;
+function meshKey(mesh: MeshPart | null) {
+  if (!mesh) return '?';
+  if (!meshKeys.has(mesh)) meshKeys.set(mesh, ++lastMeshKey);
+  return meshKeys.get(mesh);
 }
 
 const round = (v: number) => Math.round(v * 100) / 100;

@@ -4,15 +4,18 @@ import type { MeshPart, RebuildResult } from '../kernel/types';
 import { endIndex, sourceKey, type ImportedFile, type PartSource, type PartStudio } from './document';
 import { importedMeshes, onImportsChanged } from './store';
 
-/** Final (rolled-forward) build of each Part Studio, keyed by tab id. Shares the kernel cache with the editors. */
+const buildKey = (s: PartStudio) => JSON.stringify([endIndex(s), s.features]);
+
+/** Final (rolled-forward) build of each Part Studio, keyed by tab id, with what it was built from. Shares the kernel cache with the editors. */
 export function useStudioResults(studios: PartStudio[]) {
-  const [results, setResults] = useState<Map<string, RebuildResult>>(new Map());
+  const [results, setResults] = useState<Map<string, { built: RebuildResult; from: string }>>(new Map());
   const key = JSON.stringify(studios.map((s) => [s.id, endIndex(s), s.features]));
   useEffect(() => {
     let live = true;
     for (const s of studios) {
+      const from = buildKey(s);
       kernel.rebuild(s.id + ':final', s.features, endIndex(s)).then((r) => {
-        if (live && r) setResults((m) => new Map(m).set(s.id, r));
+        if (live && r) setResults((m) => new Map(m).set(s.id, { built: r, from }));
       }, () => undefined);
     }
     return () => {
@@ -34,6 +37,9 @@ export interface PartInfo {
   source: PartSource;
   name: string;
   mesh: MeshPart | null;
+  /** see PartNow in assembly/mateRefs.ts (Part Studio parts only) */
+  current?: boolean;
+  complete?: boolean;
 }
 
 /** Every part that can be inserted into an assembly: Part Studio parts and imported STEP parts. */
@@ -44,8 +50,11 @@ export function useInsertableParts(studios: PartStudio[], imports: ImportedFile[
     const byKey = new Map<string, PartInfo>();
     const groups: { id: string; label: string; kind: 'studio' | 'import'; parts: PartInfo[]; loading: boolean }[] = [];
     for (const s of studios) {
-      const r = results.get(s.id);
-      const parts = (r?.bodies ?? []).map((b): PartInfo => ({ source: { kind: 'studio', tab: s.id, part: b.id }, name: b.name, mesh: b }));
+      const res = results.get(s.id);
+      const r = res?.built;
+      const current = !!res && !r?.error && res.from === buildKey(s);
+      const complete = current && endIndex(s) >= s.features.length && s.features.every((f) => r!.status[f.id]?.ok && !f.suppressed);
+      const parts = (r?.bodies ?? []).map((b): PartInfo => ({ source: { kind: 'studio', tab: s.id, part: b.id }, name: b.name, mesh: b, current, complete }));
       groups.push({ id: s.id, label: s.name, kind: 'studio', parts, loading: !r });
       for (const p of parts) byKey.set(sourceKey(p.source), p);
     }

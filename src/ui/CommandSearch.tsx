@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { icons } from '../components/icons';
+import { keyFor } from '../commands/shortcuts';
 import { currentActions, findActions, recentIds, rememberRecent, type SearchAction } from '../commands/search';
 
 /**
@@ -73,7 +74,7 @@ export function CommandSearch({ onClose }: { onClose: () => void }) {
               <span className="cmd-icon">{a.icon}</span>
               <span className="cmd-title">{a.title}</span>
               <span className="cmd-note">{a.disabled ?? a.note ?? matchedAlias(q, a)}</span>
-              {a.shortcut && <kbd>{a.shortcut}</kbd>}
+              {keyShown(a) && <kbd>{keyShown(a)}</kbd>}
             </button>
           ))}
           {!list.length && <div className="cmd-empty">Nothing matches "{q.trim()}"</div>}
@@ -82,6 +83,9 @@ export function CommandSearch({ onClose }: { onClose: () => void }) {
     </div>
   );
 }
+
+/** An action's key; one listed only for the search (`after`) has none right now. */
+const keyShown = (a: SearchAction) => a.shortcut ?? (a.after ? undefined : keyFor(a.id));
 
 /** "bevel" next to Chamfer: why it is in the list when its name doesn't match. */
 function matchedAlias(q: string, a: SearchAction) {

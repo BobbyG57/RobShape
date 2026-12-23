@@ -10,6 +10,7 @@ import {
   uid,
   type Assembly,
   type ConnSig,
+  type Exprs,
   type Group,
   type Instance,
   type Mate,
@@ -26,7 +27,10 @@ import { DialogFrame, LengthField, NumberField, Segmented, Toolbar, type ToolDef
 import { Filter, Section } from '../ui/ListParts';
 import { ContextMenu, useContextMenu, type MenuItem } from '../ui/ContextMenu';
 import { connFrame, dofFrame, dofLabel, explicitConnector, MATE_DOF, solve, type ConnLookup, type Solved } from './solver';
+import { keyFor } from '../commands/shortcuts';
 import { findConnector, frameNow } from './mateRefs';
+import { useVarScope } from '../model/units';
+import { clampMate, refreshConnector, refreshMate } from '../model/variables';
 
 export const MATE_LABEL: Record<MateType, string> = { fastened: 'Fastened', revolute: 'Revolute', slider: 'Slider', planar: 'Planar' };
 const DOF_LIMITS: Partial<Record<MateType, { min: number; max: number; unit: string; label: string }>> = {
@@ -34,7 +38,7 @@ const DOF_LIMITS: Partial<Record<MateType, { min: number; max: number; unit: str
   slider: { min: -100, max: 100, unit: 'mm', label: 'Distance' },
 };
 /** A mate's free value: a length in the document's units (slider) or an angle in degrees. */
-function DofField({ lim, ...p }: { lim: { unit: string }; label: string; value: number; onChange: (v: number) => void }) {
+function DofField({ lim, ...p }: { lim: { unit: string }; label: string; value: number; expr?: string; linkable?: boolean; onChange: (v: number, expr?: string) => void }) {
   return lim.unit === 'mm' ? <LengthField {...p} /> : <NumberField unit={lim.unit} {...p} />;
 }
 const COLOR_A = 0xf0c75e;
@@ -459,6 +463,9 @@ export function AssemblyEditor(p: Props) {
       const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(z, o);
       const setMate = (patch: Partial<Mate>) =>
         mutateAsm((a) => ({ ...a, mates: a.mates.map((m) => (m.id === mate.id ? { ...m, ...patch } : m)) }));
+      const follows = (k: string) => mate.exprs?.[k] !== undefined;
+      if (mate.type === 'planar' ? follows('u') && follows('v') : follows('value'))
+        return { started: false, locked: `${mate.name} follows ${mate.exprs![mate.type === 'planar' ? 'u' : 'value']}. Change the variable, or edit the mate and type a value`, move: () => {} };
       if (mate.type === 'revolute') {
         const ang = (ev: PointerEvent) => {
           const q = viewer.ray(ev).ray.intersectPlane(plane, new THREE.Vector3());
@@ -511,7 +518,8 @@ export function AssemblyEditor(p: Props) {
           started: false,
           move(ev: PointerEvent) {
             const q = at(ev);
-            if (q) setMate({ u: +(u0 + sign * (q.x - p0.x)).toFixed(3), v: +(w0 + sign * (q.y - p0.y)).toFixed(3) });
+            // a direction that follows a variable stays where the variable puts it
+            if (q) setMate({ ...(follows('u') ? {} : { u: +(u0 + sign * (q.x - p0.x)).toFixed(3) }), ...(follows('v') ? {} : { v: +(w0 + sign * (q.y - p0.y)).toFixed(3) }) });
           },
         };
       }
@@ -695,6 +703,19 @@ export function AssemblyEditor(p: Props) {
   };
   const updMate = (patch: Partial<Mate>) => setDraft((d) => (d ? { ...d, m: { ...d.m, ...patch } } : d));
 
+  /** Field props for a number that can follow a variable: its formula, and how to store both. */
+  const mateField = (key: string, set: (v: number) => Partial<Mate>) => ({
+    linkable: true,
+    expr: draft?.m.exprs?.[key],
+    onChange: (v: number, expr?: string) => setDraft((d) => (d ? { ...d, m: { ...d.m, ...set(v), exprs: withFormula(d.m.exprs, key, expr) } } : d)),
+  });
+  // a variable changed while a mate or connector is open: its preview follows
+  const varScope = useVarScope();
+  useEffect(() => {
+    setDraft((d) => { const m = d && refreshMate(d.m, varScope); return d && m && m !== d.m ? { ...d, m } : d; });
+    setMcDraft((d) => { const mc = d && refreshConnector(d.mc, varScope); return d && mc && mc !== d.mc ? { ...d, mc } : d; });
+  }, [varScope]);
+
   // ---------- explicit mate connectors ----------
   const newMateConnector = (inst?: string) => {
     if (busy) return;
@@ -789,7 +810,6 @@ export function AssemblyEditor(p: Props) {
         return;
       }
       if (e.key === 'Escape' && inserting) setInserting(false);
-      if ((e.key === 'i' || e.key === 'I') && !e.shiftKey) { e.preventDefault(); setInserting(true); }
       if (e.key === 'Delete' && selected.length) deleteInstances(selected);
     };
     window.addEventListener('keydown', onKey);
@@ -800,7 +820,7 @@ export function AssemblyEditor(p: Props) {
   const off = busy || !!placing;
   const tools: ToolDef[][] = [
     [
-      { id: 'insert', label: 'Insert', icon: 'insert', shortcut: 'I', active: inserting, disabled: busy, onClick: () => setInserting((v) => !v) },
+      { id: 'insert', label: 'Insert', icon: 'insert', active: inserting, disabled: busy, onClick: () => setInserting((v) => !v) },
       { id: 'import', label: 'Import STEP', icon: 'importStep', disabled: busy || !!importing, onClick: () => fileInput.current?.click() },
     ],
     [
@@ -846,7 +866,7 @@ export function AssemblyEditor(p: Props) {
       </button>
     );
     const o = m.offset;
-    const setOff = (patch: Partial<NonNullable<Mate['offset']>>) => updMate({ offset: { x: 0, y: 0, z: 0, angle: 0, ...o, ...patch } });
+    const offField = (k: 'x' | 'y' | 'z' | 'angle') => mateField(k, (v) => ({ offset: { x: 0, y: 0, z: 0, angle: 0, ...o, [k]: v } }));
     dialog = (
       <DialogFrame
         icon={m.type}
@@ -862,7 +882,7 @@ export function AssemblyEditor(p: Props) {
           options={[['fastened', 'Fastened'], ['slider', 'Slider'], ['planar', 'Planar'], ['revolute', 'Revolute']]}
           onChange={(type) => {
             const l = DOF_LIMITS[type];
-            updMate({ type, value: 0, u: 0, v: 0, ...(l ? { min: l.min, max: l.max } : {}), name: /^(Fastened|Slider|Planar|Revolute) \d+$/.test(m.name) ? nextName(MATE_LABEL[type], asm.mates.map((x) => x.name)) : m.name });
+            updMate({ type, value: 0, u: 0, v: 0, exprs: without(m.exprs, ['value', 'min', 'max', 'u', 'v']), ...(l ? { min: l.min, max: l.max } : {}), name: /^(Fastened|Slider|Planar|Revolute) \d+$/.test(m.name) ? nextName(MATE_LABEL[type], asm.mates.map((x) => x.name)) : m.name });
           }}
         />
         {pick('a', 'First mate connector (moves)', '#f0c75e')}
@@ -871,30 +891,30 @@ export function AssemblyEditor(p: Props) {
           <button className={'btn small' + (m.flip ? ' on' : '')} title="Flip primary axis: face the two Z axes the same way or opposite" onClick={() => updMate({ flip: !m.flip })}>{icons.flip} Flip primary</button>
           <button className="btn small" title="Reorient secondary axis: turn 90° about the primary axis" onClick={() => updMate({ rot90: ((m.rot90 || 0) + 1) % 4 })}>{icons.rotate} Reorient{m.rot90 ? ` (${m.rot90 * 90}°)` : ''}</button>
         </div>
-        {lim && <DofField lim={lim} label={lim.label} value={round(m.value)} onChange={(value) => updMate({ value: clampMate(m, value) })} />}
+        {lim && <DofField lim={lim} label={lim.label} value={round(m.value)} {...mateField('value', (value) => ({ value: clampMate(m, value) }))} />}
         {lim && (
           <div className="fd-row">
-            <DofField lim={lim} label="Min" value={m.min ?? lim.min} onChange={(min) => updMate({ min, value: Math.max(min, m.value) })} />
-            <DofField lim={lim} label="Max" value={m.max ?? lim.max} onChange={(max) => updMate({ max, value: Math.min(max, m.value) })} />
+            <DofField lim={lim} label="Min" value={m.min ?? lim.min} {...mateField('min', (min) => ({ min, value: Math.max(min, m.value) }))} />
+            <DofField lim={lim} label="Max" value={m.max ?? lim.max} {...mateField('max', (max) => ({ max, value: Math.min(max, m.value) }))} />
           </div>
         )}
         {m.type === 'planar' && (
           <>
-            <LengthField label="In-plane X" value={round(m.u || 0)} onChange={(u) => updMate({ u })} />
-            <LengthField label="In-plane Y" value={round(m.v || 0)} onChange={(v) => updMate({ v })} />
-            <NumberField label="Rotation" unit="deg" value={round(m.value)} onChange={(value) => updMate({ value })} />
+            <LengthField label="In-plane X" value={round(m.u || 0)} {...mateField('u', (u) => ({ u }))} />
+            <LengthField label="In-plane Y" value={round(m.v || 0)} {...mateField('v', (v) => ({ v }))} />
+            <NumberField label="Rotation" unit="deg" value={round(m.value)} {...mateField('value', (value) => ({ value }))} />
           </>
         )}
         <label className="fd-check">
-          <input type="checkbox" checked={!!o} onChange={(e) => updMate({ offset: e.target.checked ? { x: 0, y: 0, z: 0, angle: 0 } : undefined })} />
+          <input type="checkbox" checked={!!o} onChange={(e) => updMate({ offset: e.target.checked ? { x: 0, y: 0, z: 0, angle: 0 } : undefined, exprs: without(m.exprs, ['x', 'y', 'z', 'angle']) })} />
           Offset
         </label>
         {o && (
           <div className="fd-grid">
-            <LengthField label="X" value={o.x} onChange={(x) => setOff({ x })} />
-            <LengthField label="Y" value={o.y} onChange={(y) => setOff({ y })} />
-            <LengthField label="Z" value={o.z} onChange={(z) => setOff({ z })} />
-            <NumberField label="Angle" unit="deg" value={o.angle} onChange={(angle) => setOff({ angle })} />
+            <LengthField label="X" value={o.x} {...offField('x')} />
+            <LengthField label="Y" value={o.y} {...offField('y')} />
+            <LengthField label="Z" value={o.z} {...offField('z')} />
+            <NumberField label="Angle" unit="deg" value={o.angle} {...offField('angle')} />
           </div>
         )}
         <div className="fd-note">
@@ -908,7 +928,12 @@ export function AssemblyEditor(p: Props) {
     );
   } else if (mcDraft) {
     const mc = mcDraft.mc;
-    const setOffset = (k: 0 | 1 | 2, v: number) => updMc({ offset: mc.offset.map((x, i) => (i === k ? v : x)) as [number, number, number] });
+    const field = (key: 'x' | 'y' | 'z' | 'angle') => ({
+      linkable: true,
+      expr: mc.exprs?.[key],
+      onChange: (v: number, expr?: string) =>
+        updMc({ ...(key === 'angle' ? { angle: v } : { offset: mc.offset.map((x, i) => ('xyz'[i] === key ? v : x)) as [number, number, number] }), exprs: withFormula(mc.exprs, key, expr) }),
+    });
     dialog = (
       <DialogFrame icon="mateConnector" name={mc.name} onName={(name) => updMc({ name })} canOk={!!mc.base} onOk={acceptMateConnector} onCancel={cancelMateConnector}>
         <button className={'fd-pick' + (mcDraft.picking ? ' on' : '')} onClick={() => setMcDraft({ ...mcDraft, picking: true })}>
@@ -920,10 +945,10 @@ export function AssemblyEditor(p: Props) {
           <button className="btn small" onClick={() => updMc({ rot90: ((mc.rot90 || 0) + 1) % 4 })}>{icons.rotate} Reorient{mc.rot90 ? ` (${mc.rot90 * 90}°)` : ''}</button>
         </div>
         <div className="fd-grid">
-          <LengthField label="Move X" value={mc.offset[0]} onChange={(v) => setOffset(0, v)} />
-          <LengthField label="Move Y" value={mc.offset[1]} onChange={(v) => setOffset(1, v)} />
-          <LengthField label="Move Z" value={mc.offset[2]} onChange={(v) => setOffset(2, v)} />
-          <NumberField label="Rotate Z" unit="deg" value={mc.angle} onChange={(angle) => updMc({ angle })} />
+          <LengthField label="Move X" value={mc.offset[0]} {...field('x')} />
+          <LengthField label="Move Y" value={mc.offset[1]} {...field('y')} />
+          <LengthField label="Move Z" value={mc.offset[2]} {...field('z')} />
+          <NumberField label="Rotate Z" unit="deg" value={mc.angle} {...field('angle')} />
         </div>
         <div className="fd-note">A named connector on {mc.inst ? instName(mc.inst) : 'a part'}. Mates can use it like any other point, and it moves with the part.</div>
       </DialogFrame>
@@ -996,8 +1021,8 @@ export function AssemblyEditor(p: Props) {
     />
   );
   const viewItems = (): MenuItem[] => [
-    { label: 'Zoom to fit', icon: icons.fit, hint: 'F', onSelect: () => viewer.fit() },
-    { label: 'Isometric', icon: icons.home, hint: '7', onSelect: () => viewer.setView('iso') },
+    { label: 'Zoom to fit', icon: icons.fit, hint: keyFor('view.fit'), onSelect: () => viewer.fit() },
+    { label: 'Isometric', icon: icons.home, hint: keyFor('view.iso'), onSelect: () => viewer.setView('iso') },
   ];
   /** Instance commands, for the view and the Instances list. */
   const instanceItems = (ids: string[], extra: MenuItem[] = []): MenuItem[] => {
@@ -1052,7 +1077,7 @@ export function AssemblyEditor(p: Props) {
       return ctx.open(e, [
         asm.instances.some((i) => i.hidden) && { label: 'Show all', icon: icons.eye, onSelect: () => setHidden('all', false) },
         'sep',
-        { label: 'Insert parts', icon: icons.insert, hint: 'I', onSelect: () => setInserting(true) },
+        { label: 'Insert parts', icon: icons.insert, hint: keyFor('tool.insert'), onSelect: () => setInserting(true) },
         { label: 'Import STEP…', icon: icons.importStep, disabled: !!importing, onSelect: () => fileInput.current?.click() },
         'sep',
         ...viewItems(),
@@ -1125,7 +1150,7 @@ export function AssemblyEditor(p: Props) {
             <Filter value={filter} onChange={setFilter} />
             <div className="fl-scroll" onPointerLeave={() => setListHover([])}>
               <Section title="Instances" count={asm.instances.length}>
-                {asm.instances.length === 0 && <div className="fl-empty">Empty assembly. Use Insert (I) or drop a STEP file on the view.</div>}
+                {asm.instances.length === 0 && <div className="fl-empty">Empty assembly. Use Insert{keyFor('tool.insert') ? ` (${keyFor('tool.insert')})` : ''} or drop a STEP file on the view.</div>}
                 {asm.instances.filter((i) => match(i.name)).map((inst) => (
                   <div
                     key={inst.id}
@@ -1192,6 +1217,8 @@ export function AssemblyEditor(p: Props) {
                           max={m.max ?? lim.max}
                           step={m.type === 'revolute' ? 1 : 0.5}
                           value={m.value}
+                          disabled={!!m.exprs?.value}
+                          title={m.exprs?.value && `Follows ${m.exprs.value}`}
                           onPointerDown={() => p.checkpoint()}
                           onChange={(e) => mutateAsm((a) => ({ ...a, mates: a.mates.map((x) => (x.id === m.id ? { ...x, value: +e.target.value } : x)) }))}
                           onPointerUp={() => mutateAsm((a) => bake(a, solvedRef.current))}
@@ -1282,10 +1309,13 @@ function meshKey(mesh: MeshPart | null) {
 
 const round = (v: number) => Math.round(v * 100) / 100;
 
-function clampMate(m: Mate, v: number) {
-  if (m.type === 'revolute' && (m.min ?? -180) <= -180 && (m.max ?? 180) >= 180) return ((((v + 180) % 360) + 360) % 360) - 180;
-  return Math.min(m.max ?? Infinity, Math.max(m.min ?? -Infinity, v));
+/** Formulas with one set, or let go of when the field got a plain value. */
+function withFormula(exprs: Exprs | undefined, key: string, expr?: string): Exprs | undefined {
+  const { [key]: _, ...rest } = exprs ?? {};
+  const next = expr ? { ...rest, [key]: expr } : rest;
+  return Object.keys(next).length ? next : undefined;
 }
+const without = (exprs: Exprs | undefined, keys: string[]) => keys.reduce<Exprs | undefined>((x, k) => withFormula(x, k), exprs);
 
 /** Mate connector triad: Z in the given colour, X and Y in grey. Scaled per frame to a constant screen size. */
 function makeTriad(color: number, opacity = 1) {

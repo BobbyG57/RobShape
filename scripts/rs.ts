@@ -134,7 +134,7 @@ async function inspect(path: string) {
     if (tab.kind === 'assembly') {
       out(`\nAssembly "${tab.name}" (${tab.id}): ${tab.instances.length} instances, ${tab.mates.length} mates, ${tab.groups.length} groups`);
       for (const i of tab.instances) out(`  ${i.name.padEnd(24)} ${i.id.padEnd(18)} ${i.fixed ? 'fixed ' : ''}from ${i.source.kind === 'studio' ? `${doc.tabs.find((t) => t.id === (i.source as { tab: string }).tab)?.name ?? '?'} / ${i.source.part}` : `import ${i.source.file} / ${i.source.part}`}`);
-      for (const m of tab.mates) out(`  mate ${m.name}: ${m.type} ${m.a.inst}.${m.a.conn} -> ${m.b.inst}.${m.b.conn}${m.suppressed ? ' (suppressed)' : ''}`);
+      for (const m of tab.mates) out(`  mate ${m.name}: ${m.type} ${m.a.inst}.${m.a.conn} -> ${m.b.inst}.${m.b.conn}${m.type === 'fastened' ? '' : `, value ${m.value}`}${Object.entries(m.exprs ?? {}).map(([k, x]) => `, ${k} = ${x}`).join('')}${m.suppressed ? ' (suppressed)' : ''}`);
       continue;
     }
     const r = await build(f, tab);

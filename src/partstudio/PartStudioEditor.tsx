@@ -32,7 +32,8 @@ import { FeatureList } from './FeatureList';
 import { applyProjections, applyRefFixes } from './linked';
 import { dropOpenSketch, keepOpenSketch, openSketchOf } from './openSketch';
 import { setUndoScope, type UndoScope } from '../model/history';
-import { COMMANDS, FEATURE_TITLE, meta } from '../commands/commands';
+import { FEATURE_TITLE, meta } from '../commands/commands';
+import { keyFor } from '../commands/shortcuts';
 import { useSearchActions, type SearchAction } from '../commands/search';
 import { PLANE_LABEL, faceFrameOf, frameKey, frameMatrix, frameViewDir, isPlanarFace, planeFrame, planeMatrix, sketchFrameOf, sketchPlaneLabel } from './geometry';
 
@@ -1068,23 +1069,16 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
         else if (e.key === 'Escape' && ed.draft.type !== 'sketch') { e.preventDefault(); cancel(); }
         return;
       }
-      if (!e.shiftKey) return;
-      // Shift+letter shortcuts from the command list (Shift+S sketch, Shift+E extrude, ...)
-      const map: Record<string, FeatureType> = Object.fromEntries(
-        COMMANDS.filter((c) => c.id.startsWith('part.') && c.shortcut?.startsWith('Shift+')).map((c) => [c.shortcut!.slice(6).toUpperCase(), c.id.slice(5) as FeatureType]),
-      );
-      const type = map[e.key.toUpperCase()];
-      if (type) { e.preventDefault(); startRef.current(type); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [accept, cancel]);
 
   // ---------- toolbars ----------
-  // names, icons and shortcuts come from the command list (src/commands/commands.ts), shared with the CLI and command search
+  // names and icons come from the command list (src/commands/commands.ts), shared with the CLI and command search
   const tool = (cmd: string) => {
     const m = meta(cmd);
-    return { label: m.label, icon: m.icon as IconName, shortcut: m.shortcut, aliases: m.aliases };
+    return { label: m.label, icon: m.icon as IconName, aliases: m.aliases };
   };
   const draft = editing?.draft;
   const modelTools: ToolDef[][] = ([
@@ -1119,34 +1113,34 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       { id: 'select', label: 'Select', icon: 'select', shortcut: 'Esc', active: sketchUi.tool === 'select', onClick: () => setTool('select') },
     ],
     [
-      { id: 'line', label: 'Line', icon: 'line', shortcut: 'L', active: sketchUi.tool === 'line', onClick: () => setTool('line') },
+      { id: 'line', label: 'Line', icon: 'line', active: sketchUi.tool === 'line', onClick: () => setTool('line') },
       { id: 'midLine', label: 'Midpoint line', icon: 'midLine', active: sketchUi.tool === 'midline', onClick: () => setTool('midline') },
-      { id: 'rect', label: 'Rectangle', icon: 'rect', shortcut: 'G', active: sketchUi.tool === 'rect', onClick: () => setTool('rect') },
-      { id: 'circle', label: 'Circle', icon: 'circle', shortcut: 'C', active: sketchUi.tool === 'circle', onClick: () => setTool('circle') },
-      { id: 'arc', label: '3-point arc', icon: 'arc', shortcut: 'A', active: sketchUi.tool === 'arc', onClick: () => setTool('arc') },
+      { id: 'rect', label: 'Rectangle', icon: 'rect', active: sketchUi.tool === 'rect', onClick: () => setTool('rect') },
+      { id: 'circle', label: 'Circle', icon: 'circle', active: sketchUi.tool === 'circle', onClick: () => setTool('circle') },
+      { id: 'arc', label: '3-point arc', icon: 'arc', active: sketchUi.tool === 'arc', onClick: () => setTool('arc') },
       { id: 'tarc', label: 'Tangent arc', icon: 'tangentArc', active: sketchUi.tool === 'tarc', onClick: () => setTool('tarc') },
       { id: 'spline', label: 'Spline', icon: 'spline', active: sketchUi.tool === 'spline', onClick: () => setTool('spline') },
       { id: 'polygon', label: 'Inscribed polygon', icon: 'polygon', active: sketchUi.tool === 'polygon', onClick: () => setTool('polygon') },
     ],
     [
-      { id: 'construction', label: 'Construction', icon: 'construction', shortcut: 'Q', active: sketchUi.construction, onClick: () => sk?.toggleConstruction() },
-      { id: 'use', label: 'Use / convert', icon: 'use', shortcut: 'U', active: sketchUi.tool === 'use', onClick: () => setTool('use') },
+      { id: 'construction', label: 'Construction', icon: 'construction', active: sketchUi.construction, onClick: () => sk?.toggleConstruction() },
+      { id: 'use', label: 'Use / convert', icon: 'use', active: sketchUi.tool === 'use', onClick: () => setTool('use') },
       { id: 'sketchFillet', label: 'Sketch fillet', icon: 'sketchFillet', active: sketchUi.tool === 'fillet', onClick: () => setTool('fillet') },
-      { id: 'trim', label: 'Trim', icon: 'trim', shortcut: 'M', active: sketchUi.tool === 'trim', onClick: () => setTool('trim') },
-      { id: 'offset', label: 'Offset', icon: 'offset', shortcut: 'O', onClick: () => sk?.offsetSelected() },
+      { id: 'trim', label: 'Trim', icon: 'trim', active: sketchUi.tool === 'trim', onClick: () => setTool('trim') },
+      { id: 'offset', label: 'Offset', icon: 'offset', onClick: () => sk?.offsetSelected() },
       { id: 'mirror', label: 'Mirror', icon: 'mirror', active: sketchUi.tool === 'mirror', onClick: () => setTool('mirror') },
       { id: 'linearPattern', label: 'Linear pattern', icon: 'linearPattern', onClick: () => sk?.patternSelected() },
     ],
     [
-      { id: 'dim', label: 'Dimension', icon: 'dimension', shortcut: 'D', active: sketchUi.tool === 'dim', onClick: () => setTool('dim') },
+      { id: 'dim', label: 'Dimension', icon: 'dimension', active: sketchUi.tool === 'dim', onClick: () => setTool('dim') },
     ],
     [
-      { id: 'coincident', label: 'Coincident', icon: 'coincident', shortcut: 'I', active: sketchUi.conKind === 'coincident', onClick: () => sk?.constrain('coincident') },
-      { id: 'equal', label: 'Equal', icon: 'equal', shortcut: 'E', active: sketchUi.conKind === 'equal', onClick: () => sk?.constrain('equal') },
-      { id: 'horizontal', label: 'Horizontal', icon: 'horizontal', shortcut: 'H', active: sketchUi.conKind === 'h', onClick: () => sk?.constrain('h') },
-      { id: 'vertical', label: 'Vertical', icon: 'vertical', shortcut: 'V', active: sketchUi.conKind === 'v', onClick: () => sk?.constrain('v') },
-      { id: 'midpoint', label: 'Midpoint', icon: 'midpoint', shortcut: 'Shift+M', active: sketchUi.conKind === 'midpoint', onClick: () => sk?.constrain('midpoint') },
-      { id: 'tangent', label: 'Tangent', icon: 'tangent', shortcut: 'T', active: sketchUi.conKind === 'tangent', onClick: () => sk?.constrain('tangent') },
+      { id: 'coincident', label: 'Coincident', icon: 'coincident', active: sketchUi.conKind === 'coincident', onClick: () => sk?.constrain('coincident') },
+      { id: 'equal', label: 'Equal', icon: 'equal', active: sketchUi.conKind === 'equal', onClick: () => sk?.constrain('equal') },
+      { id: 'horizontal', label: 'Horizontal', icon: 'horizontal', active: sketchUi.conKind === 'h', onClick: () => sk?.constrain('h') },
+      { id: 'vertical', label: 'Vertical', icon: 'vertical', active: sketchUi.conKind === 'v', onClick: () => sk?.constrain('v') },
+      { id: 'midpoint', label: 'Midpoint', icon: 'midpoint', active: sketchUi.conKind === 'midpoint', onClick: () => sk?.constrain('midpoint') },
+      { id: 'tangent', label: 'Tangent', icon: 'tangent', active: sketchUi.conKind === 'tangent', onClick: () => sk?.constrain('tangent') },
     ],
     [{ id: 'finish', label: 'Finish sketch', icon: 'finish', shortcut: 'Enter', primary: true, onClick: accept }],
   ];
@@ -1542,8 +1536,8 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
   const hiddenSet = new Set(ps.hiddenParts ?? []);
   const setHiddenList = (hidden: string[]) => commit((p) => ({ ...p, hiddenParts: hidden.length ? hidden : undefined }));
   const viewItems = (): MenuItem[] => [
-    { label: 'Zoom to fit', icon: icons.fit, hint: 'F', onSelect: () => viewer.fit() },
-    { label: 'Isometric', icon: icons.home, hint: '7', onSelect: () => viewer.setView('iso') },
+    { label: 'Zoom to fit', icon: icons.fit, hint: keyFor('view.fit'), onSelect: () => viewer.fit() },
+    { label: 'Isometric', icon: icons.home, hint: keyFor('view.iso'), onSelect: () => viewer.setView('iso') },
   ];
   /** Part commands, shared by the view and the Parts list. ids = the parts acted on. */
   const partItems = (ids: string[]): MenuItem[] => {
@@ -1571,7 +1565,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     const fr = pf?.type === 'plane' ? planeFrame(pf.base, pf.offset) : planeFrame(t.plane);
     const name = PLANE_LABEL[t.plane] as PlaneName;
     return [
-      { label: 'New sketch', icon: icons.sketch, hint: 'Shift+S', onSelect: () => start('sketch', { plane: t }) },
+      { label: 'New sketch', icon: icons.sketch, hint: keyFor('tool.sketch'), onSelect: () => start('sketch', { plane: t }) },
       !t.planeRef && { label: 'Offset plane', icon: icons.plane, onSelect: () => start('plane', { plane: t }) },
       { label: 'View normal to', icon: icons.viewNormal, onSelect: () => viewer.animateTo(frameViewDir(fr), false) },
       'sep',
@@ -1584,25 +1578,25 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     if (!s) return;
     const sel = s.contextPick(e);
     const n = sel.ents + sel.pts;
-    const CON: Record<string, [string, keyof typeof icons, string]> = {
-      coincident: ['Coincident', 'coincident', 'I'],
-      equal: ['Equal', 'equal', 'E'],
-      h: ['Horizontal', 'horizontal', 'H'],
-      v: ['Vertical', 'vertical', 'V'],
-      midpoint: ['Midpoint', 'midpoint', 'Shift+M'],
-      tangent: ['Tangent', 'tangent', 'T'],
+    const CON: Record<string, [string, keyof typeof icons]> = {
+      coincident: ['Coincident', 'coincident'],
+      equal: ['Equal', 'equal'],
+      h: ['Horizontal', 'horizontal'],
+      v: ['Vertical', 'vertical'],
+      midpoint: ['Midpoint', 'midpoint'],
+      tangent: ['Tangent', 'tangent'],
     };
     const fr = skFrameRef.current;
-    const tool = (t: SketchTool, label: string, icon: keyof typeof icons, hint?: string): MenuItem => ({ label, icon: icons[icon], hint, checked: sketchUi.tool === t, onSelect: () => s.setTool(t) });
+    const tool = (t: SketchTool, label: string, icon: keyof typeof icons): MenuItem => ({ label, icon: icons[icon], hint: keyFor('tool.' + (icon === 'dimension' ? 'dim' : icon)), checked: sketchUi.tool === t, onSelect: () => s.setTool(t) });
     ctx.open(
       e,
       n > 0
         ? [
-            ...sel.constraints.map((k): MenuItem => ({ label: CON[k][0], icon: icons[CON[k][1]], hint: CON[k][2], onSelect: () => s.constrain(k) })),
+            ...sel.constraints.map((k): MenuItem => ({ label: CON[k][0], icon: icons[CON[k][1]], hint: keyFor('tool.' + CON[k][1]), onSelect: () => s.constrain(k) })),
             'sep',
-            sel.ents > 0 && { label: s.selectionIsConstruction ? 'Make regular geometry' : 'Make construction', icon: icons.construction, hint: 'Q', onSelect: () => s.toggleConstruction() },
-            sel.ents > 0 && { label: 'Dimension', icon: icons.dimension, hint: 'D', onSelect: () => s.setTool('dim') },
-            sel.ents > 0 && { label: 'Offset…', icon: icons.offset, hint: 'O', onSelect: () => s.offsetSelected(e) },
+            sel.ents > 0 && { label: s.selectionIsConstruction ? 'Make regular geometry' : 'Make construction', icon: icons.construction, hint: keyFor('tool.construction'), onSelect: () => s.toggleConstruction() },
+            sel.ents > 0 && { label: 'Dimension', icon: icons.dimension, hint: keyFor('tool.dim'), onSelect: () => s.setTool('dim') },
+            sel.ents > 0 && { label: 'Offset…', icon: icons.offset, hint: keyFor('tool.offset'), onSelect: () => s.offsetSelected(e) },
             sel.ents > 0 && { label: 'Linear pattern…', icon: icons.linearPattern, onSelect: () => s.patternSelected(e) },
             sel.ents > 0 && { label: 'Mirror', icon: icons.mirror, onSelect: () => s.setTool('mirror') },
             'sep',
@@ -1610,17 +1604,17 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
             sel.ents > 0 && { label: 'Delete', icon: icons.trash, hint: 'Del', danger: true, onSelect: () => s.deleteSelected() },
           ]
         : [
-            tool('select', 'Select', 'select', 'Esc'),
-            tool('line', 'Line', 'line', 'L'),
-            tool('rect', 'Rectangle', 'rect', 'G'),
-            tool('circle', 'Circle', 'circle', 'C'),
-            tool('arc', '3-point arc', 'arc', 'A'),
-            tool('dim', 'Dimension', 'dimension', 'D'),
-            { label: sketchUi.construction ? 'Construction mode off' : 'Construction mode', icon: icons.construction, hint: 'Q', checked: sketchUi.construction, onSelect: () => s.toggleConstruction() },
+            { label: 'Select', icon: icons.select, hint: 'Esc', checked: sketchUi.tool === 'select', onSelect: () => s.setTool('select') },
+            tool('line', 'Line', 'line'),
+            tool('rect', 'Rectangle', 'rect'),
+            tool('circle', 'Circle', 'circle'),
+            tool('arc', '3-point arc', 'arc'),
+            tool('dim', 'Dimension', 'dimension'),
+            { label: sketchUi.construction ? 'Construction mode off' : 'Construction mode', icon: icons.construction, hint: keyFor('tool.construction'), checked: sketchUi.construction, onSelect: () => s.toggleConstruction() },
             'sep',
             fr && { label: 'View normal to sketch', icon: icons.viewNormal, onSelect: () => viewer.animateTo(frameViewDir(fr), false) },
             { label: showCons ? 'Hide constraints' : 'Show constraints', icon: showCons ? icons.eyeOff : icons.eye, onSelect: () => setShowCons(!showCons) },
-            { label: 'Zoom to fit', icon: icons.fit, hint: 'F', onSelect: () => viewer.fit() },
+            { label: 'Zoom to fit', icon: icons.fit, hint: keyFor('view.fit'), onSelect: () => viewer.fit() },
             'sep',
             { label: 'Finish sketch', icon: icons.finish, hint: 'Enter', onSelect: accept },
           ],
@@ -1655,7 +1649,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
         hiddenSet.size > 0 && { label: 'Show all parts', icon: icons.eye, onSelect: () => setPartsHidden('all', false) },
         Object.values(planeVisible).some((v) => !v) && { label: 'Show all planes', icon: icons.plane, onSelect: () => setPlaneVisible({ Top: true, Front: true, Right: true }) },
         'sep',
-        { label: 'New sketch', icon: icons.sketch, hint: 'Shift+S', onSelect: () => start('sketch') },
+        { label: 'New sketch', icon: icons.sketch, hint: keyFor('tool.sketch'), onSelect: () => start('sketch') },
         { label: 'Import STEP…', icon: icons.import, onSelect: () => stepInput.current?.click() },
         'sep',
         ...viewItems(),
@@ -1672,7 +1666,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       const smooth = !!part?.edgeSmooth?.[ref.e];
       const circle = part?.edgeKinds?.[ref.e] === 'CIRCLE';
       return ctx.open(e, [
-        { label: 'Fillet', icon: icons.fillet, hint: 'Shift+F', disabled: smooth, onSelect: () => start('fillet', { edges: [ref] }) },
+        { label: 'Fillet', icon: icons.fillet, hint: keyFor('tool.fillet'), disabled: smooth, onSelect: () => start('fillet', { edges: [ref] }) },
         { label: 'Chamfer', icon: icons.chamfer, disabled: smooth, onSelect: () => start('chamfer', { edges: [ref] }) },
         circle && { label: 'Helix', icon: icons.helix, onSelect: () => start('helix', { helix: { edge: ref } }) },
         'sep',
@@ -1685,7 +1679,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       const fr = planar ? faceFrameOf(part, face.f) : null;
       setSelPlane(planar ? { face } : null);
       return ctx.open(e, [
-        planar && { label: 'New sketch', icon: icons.sketch, hint: 'Shift+S', onSelect: () => start('sketch', { plane: { face } }) },
+        planar && { label: 'New sketch', icon: icons.sketch, hint: keyFor('tool.sketch'), onSelect: () => start('sketch', { plane: { face } }) },
         fr && { label: 'View normal to', icon: icons.viewNormal, onSelect: () => viewer.animateTo(frameViewDir(fr), false) },
         'sep',
         !!kind && MOVABLE.includes(kind) && { label: 'Move face', icon: icons.moveFace, onSelect: () => start('moveFace', { faces: [face] }) },

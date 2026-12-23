@@ -61,6 +61,7 @@ export const icons = {
   trim: <I><path d="M3 10h14" /><path d="M10 3v14" strokeDasharray="2 1.5" /><path d="m12 7 4 6M16 7l-4 6" /></I>,
   offset: <I><path d="M3 14 9 5h8" /><path d="M5 17l6-9h6" strokeDasharray="2 1.5" /></I>,
   use: <I><path d="M3 15 10 4l7 11z" strokeDasharray="2 1.5" /><path d="M6 13h8" /></I>,
+  keyboard: <I><rect x="2.5" y="5" width="15" height="10" rx="1.5" /><path d="M5.5 8h.01M8.5 8h.01M11.5 8h.01M14.5 8h.01M6 12h8" /></I>,
   variable: <I><path d="M5.5 4C3 8 3 12 5.5 16M14.5 4c2.5 4 2.5 8 0 12" /><path d="m7.5 7.5 5 5M12.5 7.5l-5 5" /></I>,
   dimension: <I><path d="M3 6v8M17 6v8M3 10h14" /><path d="m6 8-3 2 3 2M14 8l3 2-3 2" /></I>,
   finish: <I size={18}><path d="m4 10 4 4 8-8" /></I>,

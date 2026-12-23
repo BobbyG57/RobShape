@@ -1,6 +1,6 @@
 // Formulas in inputs and document variables: npm run test:variables
 import { CommandError, runCommand } from '../src/commands/commands';
-import type { PartStudio, RsDocument, SketchFeature } from '../src/model/document';
+import type { Assembly, PartStudio, RsDocument, SketchFeature } from '../src/model/document';
 import { normalizeDocument } from '../src/model/document';
 import { blankDocument } from '../src/model/library';
 import { parseInput, parseLength, parseNumber, type LengthUnit } from '../src/model/units';
@@ -115,6 +115,45 @@ as().cons = [{ id: 'h', t: 'h', e: 'x' }, { id: 'ang', t: 'angle', e: 'x', f: 'y
 const turned = (run(angled, 'var.set', { variable: 'a', value: 75 }).tabs.find((t) => t.kind === 'partStudio') as PartStudio).features[0] as SketchFeature;
 const [p0, p1] = turned.ents[1].p!;
 check('an angle dimension follows', Math.abs((Math.atan2(p1[1] - p0[1], p1[0] - p0[0]) * 180) / Math.PI - 75) < 1e-4);
+
+// distance dimension between two points
+const gap = run(run(blankDocument('Distance'), 'var.add', { name: 'gap', value: 20 }), 'part.sketch', { ents: [{ id: 'a', t: 'circle', c: [0, 0], d: 5 }, { id: 'b', t: 'circle', c: [20, 0], d: 5 }] });
+const gs = (d: RsDocument) => (d.tabs.find((t) => t.kind === 'partStudio') as PartStudio).features[0] as SketchFeature;
+gs(gap).cons = [{ id: 'd', t: 'distance', a: { e: 'a', k: 'c' }, b: { e: 'b', k: 'c' }, v: 20, s: 1, expr: '#gap * 2' }];
+const span = (d: RsDocument) => { const [a, b] = gs(d).ents; return Math.hypot(a.c![0] - b.c![0], a.c![1] - b.c![1]); };
+const wide = run(gap, 'var.set', { variable: 'gap', value: 35 });
+check('a distance dimension follows', near(span(wide), 70), span(wide));
+check('its use is listed, and renamed', variableUses(wide).get('gap')?.join() === 'Sketch 1' && (gs(run(wide, 'var.rename', { variable: 'gap', to: 'g' })).cons![0] as { expr?: string }).expr === '#g * 2');
+const zero = run(wide, 'var.set', { variable: 'gap', value: 0 });
+check('a distance of zero keeps its size and is reported', near(span(zero), 70) && variableProblems(zero).some((x) => /more than zero/.test(x)), variableProblems(zero));
+const loose = gs(run(wide, 'var.delete', { variable: 'gap' })).cons![0] as { v: number; expr?: string };
+check('without its variable it is a plain distance', loose.v === 70 && loose.expr === undefined);
+
+// mates and mate connectors
+let as2 = run(run(blankDocument('Mates'), 'var.add', { name: 'gap', value: 20 }), 'var.add', { name: 'turn', value: 45, kind: 'number' });
+as2 = run(run(as2, 'part.sketch', { ents: [{ t: 'rect', p: [[0, 0], [10, 10]] }] }), 'part.extrude', { depth: 5 });
+if (!as2.tabs.some((t) => t.kind === 'assembly')) as2 = run(as2, 'tab.add', { kind: 'assembly' });
+const asm = (d: RsDocument) => d.tabs.find((t) => t.kind === 'assembly') as Assembly;
+for (const name of ['A', 'B']) as2 = run(as2, 'asm.insert', { part: 'Extrude 1', name });
+const pair = { a: { instance: 'B', connector: 'f0' }, b: { instance: 'A', connector: 'f1' } };
+as2 = run(as2, 'asm.mate', { type: 'slider', ...pair, set: { value: '#gap / 2', max: '#gap * 2', x: '#gap', angle: '#turn' } });
+as2 = run(as2, 'asm.mate', { type: 'planar', ...pair, set: { value: '#turn', u: '#gap' } });
+as2 = run(as2, 'asm.mate', { type: 'revolute', ...pair, set: { value: '#turn * 4' } });
+asm(as2).connectors = [{ id: 'mc1', name: 'Mate connector 1', inst: asm(as2).instances[0].id, base: 'f0', offset: [0, 1, 20], angle: 0, flip: false, rot90: 0, exprs: { z: '#gap', angle: '#turn' } }];
+const moved = run(run(as2, 'var.set', { variable: 'gap', value: 50 }), 'var.set', { variable: 'turn', value: 60 });
+const [sl, pl, rv] = asm(moved).mates;
+check('a slider follows, with its limit and offset', sl.value === 25 && sl.max === 100 && sl.offset!.x === 50 && sl.offset!.angle === 60, sl);
+check('a planar mate follows in degrees and mm', pl.value === 60 && pl.u === 50, pl);
+check('a free hinge wraps round', near(rv.value, -120), rv.value);
+check('a mate connector follows', asm(moved).connectors![0].offset.join() === '0,1,50' && asm(moved).connectors![0].angle === 60, asm(moved).connectors);
+check('nothing to do keeps the same document with mates', refreshVariables(moved) === moved);
+check('mates are listed as uses', /Slider 1,Planar 1,Mate connector 1$/.test(variableUses(moved).get('gap')!.join()), variableUses(moved).get('gap'));
+check('kinds are checked', refused(() => run(moved, 'asm.editMate', { mate: 'Slider 1', set: { value: '#gap * #gap' } }), /./) && refused(() => run(moved, 'asm.editMate', { mate: 'Planar 1', set: { value: '#gap' } }), /plain number/) && refused(() => run(moved, 'asm.editMate', { mate: 'Slider 1', set: { u: 3 } }), /no "u"/));
+const capped = run(moved, 'asm.editMate', { mate: 'Slider 1', set: { max: 10 } });
+check('a mate stops at its limit and says so', asm(capped).mates[0].value === 10 && variableProblems(capped).some((x) => /limits/.test(x)), variableProblems(capped));
+const cut = run(moved, 'var.delete', { variable: 'gap' });
+check('deleting the variable leaves the mate where it is', asm(cut).mates[0].value === 25 && Object.keys(asm(cut).mates[0].exprs!).join() === 'angle');
+check('mates survive saving', JSON.stringify(normalizeDocument(JSON.parse(JSON.stringify(moved)))) === JSON.stringify(normalizeDocument(moved)) && asm(normalizeDocument(moved)).mates[0].exprs?.value === '#gap / 2');
 
 console.log(failures ? `\n${failures} failed` : '\nall passed');
 process.exit(failures ? 1 : 0);

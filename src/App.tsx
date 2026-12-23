@@ -20,7 +20,9 @@ import { useHistory } from './model/history';
 import { DOC_FILE_ACCEPT, downloadDocFile, openDocFile } from './model/docFile';
 import { scheduleBackup } from './model/backup';
 import { COMMANDS, describeCommands, runCommand, searchCommands } from './commands/commands';
-import { useSearchActions, type SearchAction } from './commands/search';
+import { currentActions, useSearchActions, type SearchAction } from './commands/search';
+import { actionsFor, keyFor, keyPressed, useShortcuts, withKey } from './commands/shortcuts';
+import { ShortcutsDialog } from './ui/ShortcutsDialog';
 import { CommandSearch } from './ui/CommandSearch';
 import { blankDocument, createDoc, loadDoc, loadLibrary, markOpened, saveDoc, setThumb } from './model/library';
 import { ONLINE } from './model/hooks';
@@ -363,12 +365,16 @@ function Workspace({ docId, initial, onHome, onOpenDoc, note }: WorkspaceProps) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kstate.phase, docId]);
 
-  // ---- command search (S or Ctrl+K) ----
+  // ---- command search (S or Ctrl+K) and the other shortcuts (src/commands/shortcuts.ts) ----
+  useShortcuts();
+  const [showKeys, setShowKeys] = useState(false);
+  const closeKeys = useCallback(() => setShowKeys(false), []);
   const [searching, setSearching] = useState(false);
   const closeSearch = useCallback(() => setSearching(false), []);
   const changeUnits = (units: LengthUnit) => { rememberUnits(units); commit((d) => ({ ...d, units })); };
   useSearchActions('document', [
     { id: 'doc.variables', title: 'Variables', icon: icons.variable, aliases: ['parameters', 'equations', 'formulas'], run: () => setShowVars(true) },
+    { id: 'doc.shortcuts', title: 'Keyboard shortcuts', icon: icons.keyboard, aliases: ['hotkeys', 'keys', 'key bindings', 'customize'], quiet: true, run: () => setShowKeys(true) },
     { id: 'edit.undo', title: 'Undo', icon: icons.undo, shortcut: 'Ctrl+Z', quiet: true, disabled: h.canUndo ? undefined : 'Nothing to undo', run: undo },
     { id: 'edit.redo', title: 'Redo', icon: icons.redo, shortcut: 'Ctrl+Y', quiet: true, disabled: h.canRedo ? undefined : 'Nothing to redo', run: redo },
     { id: 'tab.partStudio', title: 'Create Part Studio', icon: icons.partStudioTab, aliases: ['new part studio', 'add tab'], quiet: true, run: () => addTab('partStudio') },
@@ -383,12 +389,22 @@ function Workspace({ docId, initial, onHome, onOpenDoc, note }: WorkspaceProps) 
   ]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const k = e.key.toLowerCase();
-      const ctrlK = k === 'k' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey;
-      const plainS = k === 's' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !(e.target as HTMLElement).closest('input, select, textarea');
-      if ((!ctrlK && !plainS) || document.querySelector('.modal-scrim')) return;
+      if (e.defaultPrevented || document.querySelector('.modal-scrim')) return;
+      if (e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        setSearching(true);
+        return;
+      }
+      if (e.repeat || (e.target as HTMLElement).closest('input, select, textarea')) return;
+      const key = keyPressed(e);
+      const ids = key ? actionsFor(key) : [];
+      if (!ids.length) return;
+      if (ids.includes('app.search')) { e.preventDefault(); setSearching(true); return; }
+      // the one on offer now; `after` ones (a part tool listed while sketching) are for the search only
+      const action = currentActions().find((a) => ids.includes(a.id) && !a.disabled && !a.after);
+      if (!action) return;
       e.preventDefault();
-      setSearching(true);
+      action.run();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -423,6 +439,7 @@ function Workspace({ docId, initial, onHome, onOpenDoc, note }: WorkspaceProps) 
         onDownload={download}
         onImport={() => importInput.current?.click()}
         onOnshape={() => setOnshapeHelp(true)}
+        onShortcuts={() => setShowKeys(true)}
         versions={
           <VersionsButton
             docId={docId}
@@ -441,9 +458,9 @@ function Workspace({ docId, initial, onHome, onOpenDoc, note }: WorkspaceProps) 
         <button className="tool-btn icon-only" title="Undo (Ctrl+Z)" disabled={!h.canUndo} onClick={undo}>{icons.undo}</button>
         <button className="tool-btn icon-only" title="Redo (Ctrl+Y)" disabled={!h.canRedo} onClick={redo}>{icons.redo}</button>
         <div className="tool-slot" ref={setToolbarEl} />
-        <button className={'tool-btn icon-only' + (showVars ? ' active' : '')} title="Variables" aria-pressed={showVars} onClick={() => setShowVars(!showVars)}>{icons.variable}</button>
-        <button className="tool-btn search-btn" title="Search tools and commands (S or Ctrl+K)" onClick={() => setSearching(true)}>
-          {icons.filter}<span>Search tools</span><kbd>S</kbd>
+        <button className={'tool-btn icon-only' + (showVars ? ' active' : '')} title={withKey('Variables', 'doc.variables')} aria-pressed={showVars} onClick={() => setShowVars(!showVars)}>{icons.variable}</button>
+        <button className="tool-btn search-btn" title={`Search tools and commands (${[keyFor('app.search'), 'Ctrl+K'].filter(Boolean).join(' or ')})`} onClick={() => setSearching(true)}>
+          {icons.filter}<span>Search tools</span><kbd>{keyFor('app.search') ?? 'Ctrl+K'}</kbd>
         </button>
       </div>
       <main className="workspace">
@@ -521,6 +538,7 @@ function Workspace({ docId, initial, onHome, onOpenDoc, note }: WorkspaceProps) 
       />
       <VariableSuggest />
       {searching && <CommandSearch onClose={closeSearch} />}
+      {showKeys && <ShortcutsDialog onClose={closeKeys} />}
       {onshapeHelp && <OnshapeDialog onClose={() => setOnshapeHelp(false)} onChoose={() => importInput.current?.click()} />}
       {busy && <BusyDialog text={busy} />}
       {problems && <ProblemsDialog title={problems.title} problems={problems.list} onClose={() => setProblems(null)} />}

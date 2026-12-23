@@ -123,7 +123,7 @@ export function VariablesPanel({ doc, commit, onClose }: { doc: RsDocument; comm
         </div>
       </div>
       {problems.map((x) => <div key={x} className="var-error">{x}</div>)}
-      <footer>Type # in a dimension or feature field to use one, e.g. #width / 2 + 3 mm.</footer>
+      <footer>Type # in a sketch dimension, feature or mate field to use one, e.g. #width / 2 + 3 mm.</footer>
     </section>
   );
 }

@@ -1,6 +1,7 @@
 /**
  * Document variables: named values (#width) that inputs can use in formulas. A formula is kept next to
- * the number it gives (Feature.exprs, SketchEntity.exprs, angle constraint expr), so the kernel, exports
+ * the number it gives (exprs on features, sketch entities, mates and mate connectors; expr on angle and
+ * distance dimensions), so the kernel, exports
  * and older versions of RobShape only ever see plain numbers.
  *
  * refreshVariables(doc) brings every number up to date with its formula. App runs it on every change and
@@ -9,7 +10,7 @@
  * UI-free: runs in the browser and in Node.
  */
 import { findConflicts, solve } from '../partstudio/solver';
-import type { Exprs, Feature, RsDocument, SketchFeature, Variable } from './document';
+import type { Assembly, Exprs, Feature, Mate, MateConnector, MateType, RsDocument, SketchConstraint, SketchFeature, Variable } from './document';
 import { parseInput, type VarScope, type VarValue } from './units';
 
 /** Fields holding a plain number; every other field with a formula is a length. */
@@ -71,15 +72,23 @@ const usable = (ch: Record<string, number> | null) => {
   return ok.length ? Object.fromEntries(ok) : null;
 };
 
+/** Dimensions that are constraints of their own, with one value. */
+type Dim = Extract<SketchConstraint, { t: 'angle' | 'distance' }>;
+const isDim = (c: SketchConstraint): c is Dim => c.t === 'angle' || c.t === 'distance';
+const dimKind = (c: Dim) => (c.t === 'angle' ? 'number' : 'length');
+/** Why a dimension can't be this big, if it can't. */
+const dimLimit = (c: Dim, v: number) =>
+  c.t === 'angle' ? (v > 0 && v < 180 ? undefined : 'An angle dimension must be between 0 and 180') : v > 0 ? undefined : 'A sketch dimension must be more than zero';
+
 function refreshSketch(f: SketchFeature, scope: VarScope): SketchFeature {
   const dims = new Map(f.ents.map((e) => [e.id, usable(changes(e, e.exprs, scope))] as const).filter(([, c]) => c));
-  const angles = new Map<string, number>();
+  const values = new Map<string, number>();
   for (const c of f.cons ?? []) {
-    if (c.t !== 'angle' || !c.expr) continue;
-    const v = parseInput(c.expr, 'number', 'mm', scope).value;
-    if (v !== undefined && v > 0 && v < 180 && Math.abs(v - c.v) > 1e-9) angles.set(c.id, tidy(v));
+    if (!isDim(c) || !c.expr) continue;
+    const v = parseInput(c.expr, dimKind(c), 'mm', scope).value;
+    if (v !== undefined && !dimLimit(c, tidy(v)) && Math.abs(tidy(v) - c.v) > 1e-9) values.set(c.id, tidy(v));
   }
-  if (!dims.size && !angles.size) return f;
+  if (!dims.size && !values.size) return f;
   // move there in steps when one jump doesn't solve: far-off dimensions can fold a sketch over
   for (const steps of [1, 8]) {
     const ents = structuredClone(f.ents);
@@ -91,8 +100,8 @@ function refreshSketch(f: SketchFeature, scope: VarScope): SketchFeature {
         for (const [k, v] of Object.entries(dims.get(e.id) ?? {})) (e as unknown as Record<string, number>)[k] = at((f.ents[n] as unknown as Record<string, number>)[k], v);
       });
       cons.forEach((c, n) => {
-        const to = angles.get(c.id);
-        if (c.t === 'angle' && to !== undefined) c.v = at((f.cons![n] as typeof c).v, to);
+        const to = values.get(c.id);
+        if (isDim(c) && to !== undefined) c.v = at((f.cons![n] as typeof c).v, to);
       });
       ok = solve(ents, cons);
     }
@@ -110,6 +119,57 @@ export function refreshFeature<F extends Feature>(f: F, scope: VarScope): F {
   return out as F;
 }
 
+/** What a mate's number is: a slider moves by a length, the other mates turn by degrees. */
+export const mateFieldKind = (type: MateType, key: string): 'length' | 'number' =>
+  key === 'angle' || (type !== 'slider' && (key === 'value' || key === 'min' || key === 'max')) ? 'number' : 'length';
+
+const MOVE = ['x', 'y', 'z'];
+
+/** The mate with its numbers brought up to date (the same object when nothing changed). Its value stays within its limits. */
+export function refreshMate(m: Mate, scope: VarScope): Mate {
+  if (!m.exprs) return m;
+  const next: Mate = { ...m };
+  for (const [k, expr] of Object.entries(m.exprs)) {
+    const r = parseInput(expr, mateFieldKind(m.type, k), 'mm', scope);
+    if (r.value === undefined) continue;
+    const v = tidy(r.value);
+    if (k === 'angle' || MOVE.includes(k)) {
+      if (next.offset) next.offset = { ...next.offset, [k]: v };
+    } else (next as unknown as Record<string, number>)[k] = v;
+  }
+  next.value = tidy(clampMate(next, next.value));
+  return JSON.stringify(next) === JSON.stringify(m) ? m : next;
+}
+
+/** A mate's value kept between its limits (a planar or fastened mate has none); a hinge free to turn all the way wraps round. */
+export function clampMate(m: Mate, v: number) {
+  if (m.type !== 'slider' && m.type !== 'revolute') return v;
+  if (turnsFreely(m)) return ((((v + 180) % 360) + 360) % 360) - 180;
+  return Math.min(m.max ?? Infinity, Math.max(m.min ?? -Infinity, v));
+}
+const turnsFreely = (m: Mate) => m.type === 'revolute' && (m.min ?? -180) <= -180 && (m.max ?? 180) >= 180;
+
+/** The mate connector with its numbers brought up to date (the same object when nothing changed). */
+export function refreshConnector(c: MateConnector, scope: VarScope): MateConnector {
+  if (!c.exprs) return c;
+  const offset = [...c.offset] as MateConnector['offset'];
+  let angle = c.angle;
+  for (const [k, expr] of Object.entries(c.exprs)) {
+    const r = parseInput(expr, fieldKind(k), 'mm', scope);
+    if (r.value === undefined) continue;
+    if (k === 'angle') angle = tidy(r.value);
+    else if (MOVE.includes(k)) offset[MOVE.indexOf(k)] = tidy(r.value);
+  }
+  return angle === c.angle && offset.every((v, i) => v === c.offset[i]) ? c : { ...c, offset, angle };
+}
+
+function refreshAssembly(a: Assembly, scope: VarScope): Assembly {
+  const mates = a.mates.map((m) => refreshMate(m, scope));
+  const connectors = a.connectors?.map((c) => refreshConnector(c, scope));
+  const same = mates.every((m, i) => m === a.mates[i]) && (connectors ?? []).every((c, i) => c === a.connectors![i]);
+  return same ? a : { ...a, mates, ...(connectors ? { connectors } : {}) };
+}
+
 /** Every variable and every number with a formula brought up to date (the same document when nothing changed). */
 export function refreshVariables(doc: RsDocument): RsDocument {
   if (!doc.variables?.length) return doc;
@@ -117,7 +177,11 @@ export function refreshVariables(doc: RsDocument): RsDocument {
   const variables = doc.variables.some((v) => values.get(v.id) !== v.value) ? doc.variables.map((v) => ({ ...v, value: values.get(v.id)! })) : doc.variables;
   let changed = variables !== doc.variables;
   const tabs = doc.tabs.map((t) => {
-    if (t.kind !== 'partStudio') return t;
+    if (t.kind === 'assembly') {
+      const a = refreshAssembly(t, scope);
+      if (a !== t) changed = true;
+      return a;
+    }
     const features = t.features.map((f) => refreshFeature(f, scope));
     if (features.every((f, i) => f === t.features[i])) return t;
     changed = true;
@@ -144,13 +208,13 @@ function mapExprs(doc: RsDocument, fn: (expr: string) => string | undefined): Rs
     ...doc,
     variables: doc.variables?.map(single),
     tabs: doc.tabs.map((t) =>
-      t.kind !== 'partStudio'
-        ? t
+      t.kind === 'assembly'
+        ? { ...t, mates: t.mates.map(one), ...(t.connectors ? { connectors: t.connectors.map(one) } : {}) }
         : {
             ...t,
             features: t.features.map((f0) => {
               const f = one(f0);
-              return f.type === 'sketch' ? { ...f, ents: f.ents.map(one), cons: f.cons?.map((c) => (c.t === 'angle' ? single(c) : c)) } : f;
+              return f.type === 'sketch' ? { ...f, ents: f.ents.map(one), cons: f.cons?.map((c) => (isDim(c) ? single(c) : c)) } : f;
             }),
           },
     ),
@@ -173,17 +237,19 @@ export function deleteVariable(doc: RsDocument, id: string): RsDocument {
   return { ...next, variables: next.variables!.filter((v) => v.id !== id) };
 }
 
-/** Names of what uses each variable: features (a sketch counts once) and other variables, by lower-case name. */
+/** Names of what uses each variable: features (a sketch counts once), mates, mate connectors and other variables, by lower-case name. */
 export function variableUses(doc: RsDocument): Map<string, string[]> {
   const out = new Map<string, string[]>();
   const note = (exprs: (string | undefined)[], where: string) => {
     for (const n of new Set(exprs.flatMap((x) => (x ? usedNames(x) : [])))) out.set(n, [...(out.get(n) ?? []), where]);
   };
   for (const v of doc.variables ?? []) note([v.expr], '#' + v.name);
-  for (const t of doc.tabs)
-    if (t.kind === 'partStudio')
+  for (const t of doc.tabs) {
+    if (t.kind === 'assembly') for (const m of [...t.mates, ...(t.connectors ?? [])]) note(Object.values(m.exprs ?? {}), m.name);
+    else
       for (const f of t.features)
-        note([...Object.values(f.exprs ?? {}), ...(f.type === 'sketch' ? [...f.ents.flatMap((e) => Object.values(e.exprs ?? {})), ...(f.cons ?? []).map((c) => (c.t === 'angle' ? c.expr : undefined))] : [])], f.name);
+        note([...Object.values(f.exprs ?? {}), ...(f.type === 'sketch' ? [...f.ents.flatMap((e) => Object.values(e.exprs ?? {})), ...(f.cons ?? []).map((c) => (isDim(c) ? c.expr : undefined))] : [])], f.name);
+  }
   return out;
 }
 
@@ -198,13 +264,19 @@ export function variableProblems(doc: RsDocument): string[] {
   };
   const positive = (v: number) => (v > 0 ? undefined : 'A sketch dimension must be more than zero');
   for (const t of doc.tabs) {
-    if (t.kind !== 'partStudio') continue;
+    if (t.kind === 'assembly') {
+      for (const m of t.mates)
+        for (const [k, x] of Object.entries(m.exprs ?? {}))
+          test(x, mateFieldKind(m.type, k), m.name, (v) => (k === 'value' && !turnsFreely(m) && Math.abs(clampMate(m, v) - v) > 1e-6 ? "Outside the mate's limits, so it stops there" : undefined));
+      for (const c of t.connectors ?? []) for (const [k, x] of Object.entries(c.exprs ?? {})) test(x, fieldKind(k), c.name);
+      continue;
+    }
     for (const f of t.features) {
       for (const [k, x] of Object.entries(f.exprs ?? {})) test(x, fieldKind(k), f.name);
       if (f.type !== 'sketch') continue;
       let linked = false;
       for (const e of f.ents) for (const x of Object.values(e.exprs ?? {})) { linked = true; test(x, 'length', f.name, positive); }
-      for (const c of f.cons ?? []) if (c.t === 'angle' && c.expr) { linked = true; test(c.expr, 'number', f.name, (v) => (v > 0 && v < 180 ? undefined : 'An angle dimension must be between 0 and 180')); }
+      for (const c of f.cons ?? []) if (isDim(c) && c.expr) { linked = true; test(c.expr, dimKind(c), f.name, (v) => dimLimit(c, v)); }
       if (linked && findConflicts(f.ents, f.cons ?? []).items.length) out.push(`${f.name}: its dimensions can't all hold at these values`);
     }
   }

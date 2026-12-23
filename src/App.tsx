@@ -11,6 +11,7 @@ import {
   emptyAssembly,
   emptyPartStudio,
   nextName,
+  sourceKey,
   type PartStudio,
   type RsDocument,
   type Tab,
@@ -29,6 +30,7 @@ import { rememberUnits, setUnits } from './model/units';
 import { useInsertableParts } from './model/useParts';
 import { PartStudioEditor } from './partstudio/PartStudioEditor';
 import { AssemblyEditor } from './assembly/AssemblyEditor';
+import { updateMateRefs } from './assembly/mateRefs';
 import { importOnshapeBundle, importStepAsTabs, readBundleFile, type BundleImport } from './onshape/importBundle';
 import { BusyDialog, OnshapeDialog, ProblemsDialog } from './onshape/ImportDialogs';
 
@@ -182,6 +184,12 @@ function Workspace({ docId, initial, onHome, onOpenDoc, note }: WorkspaceProps) 
   }, [note, showToast]);
 
   const { commit, mutate, checkpoint, undo, redo } = h;
+  // Mates follow their parts: after a Part Studio rebuild, find every mate's connector again and keep its new
+  // id and signature (no undo step). Runs in every tab, so mates are up to date before their assembly is opened.
+  useEffect(() => {
+    const next = updateMateRefs(doc, (i) => parts.byKey.get(sourceKey(i.source)));
+    if (next) mutate((d) => (d === doc ? next : d));
+  }, [doc, parts, mutate]);
   // the document's length unit drives every input and label (src/model/units.ts)
   useLayoutEffect(() => setUnits(doc.units), [doc.units]);
   const commitStudio = useMemo(() => {

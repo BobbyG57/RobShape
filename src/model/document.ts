@@ -258,8 +258,19 @@ export interface Instance {
 }
 
 export type MateType = 'fastened' | 'revolute' | 'slider' | 'planar';
-/** inst + connector id: an implicit connector of the part, or `mc:<id>` for an explicit Mate connector. */
-export interface MateRef { inst: string; conn: string }
+/**
+ * What a picked mate connector looked like, so it can be found again after its part is edited
+ * (assembly/mateRefs.ts): kind (`c` face centre or cylinder axis, `e` circle centre, `m` edge midpoint,
+ * `p` corner, `x` circle centre without a face), position in mm (p) and relative to the part's box (m),
+ * Z direction, circle radius, the signature of its face, and the nearest other connectors of the same
+ * kind (o), so a deleted hole is never mistaken for its neighbour.
+ */
+export interface ConnSig { k: 'c' | 'e' | 'm' | 'p' | 'x'; p: number[]; m: number[]; z: number[]; r?: number; f?: RefSig; o?: number[][] }
+/**
+ * inst + connector id: an implicit connector of the part, or `mc:<id>` for an explicit Mate connector.
+ * s: signature of an implicit connector on a Part Studio part (added by the app, absent in older files).
+ */
+export interface MateRef { inst: string; conn: string; s?: ConnSig }
 
 /**
  * An explicit mate connector (Onshape's Mate connector feature), owned by one instance:
@@ -271,6 +282,8 @@ export interface MateConnector {
   name: string;
   inst: string;
   base: string;
+  /** signature of `base`, as on MateRef */
+  s?: ConnSig;
   offset: [number, number, number];
   angle: number;
   flip: boolean;
@@ -278,6 +291,8 @@ export interface MateConnector {
   suppressed?: boolean;
   /** A fixed frame in part coordinates (mm) used instead of `base`, e.g. a mate connector imported from Onshape. */
   frame?: { origin: [number, number, number]; z: [number, number, number]; x: [number, number, number] };
+  /** the part's own connector that `frame` sits on; when the part is edited, the frame moves with it */
+  anchor?: { conn: string; s: ConnSig };
 }
 export interface Mate {
   id: string;

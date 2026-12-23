@@ -17,6 +17,8 @@ import {
 import { uid } from '../model/document';
 import { homeIcons as hi } from './homeIcons';
 import { BackupChip } from '../components/BackupChip';
+import { BringInButton, DocBadge, MoveOnlineBanner, OnlineChip } from '../cloud/ui';
+import { otherLock, useOnlineStatus } from '../cloud/sync';
 import { isDocFile, openDocFile } from '../model/docFile';
 import './home.css';
 
@@ -46,6 +48,7 @@ function loadPrefs(): { sort: SortKey; dir: 1 | -1; layout: 'list' | 'grid' } {
 
 export function Home({ onOpen }: Props) {
   const lib = useLibrary();
+  const { email } = useOnlineStatus();
   const [view, setView] = useState<View>(() => {
     const f = new URLSearchParams(location.hash.split('?')[1] ?? '').get('folder');
     return { kind: 'folder', id: f || null };
@@ -151,7 +154,9 @@ export function Home({ onOpen }: Props) {
         }}
       />,
     );
-  const rename = (it: Item) =>
+  const rename = (it: Item) => {
+    const busy = it.kind === 'doc' && otherLock(it.d.id);
+    if (busy) return setDialog(<ConfirmDialog title={`"${it.d.name}" is being edited`} text={`${busy.you ? `You have it open on ${busy.label}` : `${busy.user} has it open`}. Rename it there, or once it is closed.`} ok="OK" onOk={() => setDialog(null)} />);
     setDialog(
       <NameDialog
         title={it.kind === 'folder' ? 'Rename folder' : 'Rename document'}
@@ -169,6 +174,7 @@ export function Home({ onOpen }: Props) {
         }}
       />,
     );
+  };
   const moveItems = async (list: Item[], to: string | null) => {
     if (!lib) return;
     // a folder can't go inside itself
@@ -411,8 +417,9 @@ export function Home({ onOpen }: Props) {
           />
           {query && <button title="Clear search" onClick={() => setQuery('')}>{icons.close}</button>}
         </label>
+        <OnlineChip />
         <BackupChip />
-        <div className="avatar" title="Robert">R</div>
+        <div className="avatar" title={email ?? 'Robert'}>{(email ?? 'R')[0].toUpperCase()}</div>
       </header>
 
       <div className="home-body">
@@ -427,6 +434,7 @@ export function Home({ onOpen }: Props) {
                 <button onClick={() => { setCreateMenu(false); newFolder(); }}>{hi.newFolder} Folder…</button>
                 <div className="ctx-sep" />
                 <button onClick={() => { setCreateMenu(false); importInput.current?.click(); }}>{icons.importStep} Import file…</button>
+                <BringInButton onDone={() => setCreateMenu(false)} onMessage={(title, text) => setDialog(<ConfirmDialog title={title} text={text} ok="OK" onOk={() => setDialog(null)} />)} />
               </div>
             )}
           </div>
@@ -474,6 +482,7 @@ export function Home({ onOpen }: Props) {
             importFiles(Array.from(e.dataTransfer.files));
           }}
         >
+          <MoveOnlineBanner lib={lib} />
           {showRecentStrip && (
             <section className="home-recent" aria-label="Recently opened">
               <h2>Recently opened</h2>
@@ -602,6 +611,7 @@ export function Home({ onOpen }: Props) {
                         <button className="home-name-btn" onClick={(e) => { if (!e.shiftKey && !e.ctrlKey && !e.metaKey) { e.stopPropagation(); openItem(it); } }}>
                           {isF ? it.f.name : it.d.name}
                         </button>
+                        {!isF && <DocBadge id={it.d.id} lib={lib} />}
                       </td>
                       {(query.trim() || view.kind !== 'folder') && <td className="home-muted">{locationName(lib, where)}</td>}
                       <td className="home-muted">{ago(isF ? it.f.modified : it.d.modified)}</td>

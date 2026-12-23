@@ -81,6 +81,8 @@ node scripts/phase0.mjs part.step out/   # real-part bench: import, fillet, bool
 
 Documents autosave in the browser (IndexedDB). Document menu > Save to file (Ctrl+S) writes a `.robshape` file that opens in any browser, imported STEP parts included; drop it on the documents page or use Open document file to bring it back. The backup chip in the top bar (Chrome or Edge) picks a folder on your computer; from then on every change is written there a few seconds later as `<Document>.robshape`, with one copy per day in `History/`. After a browser restart the chip shows "Backup paused": click it to allow writing again.
 
+Online saving, one shared library on every computer you sign in on, is built but off. What it does, what it costs and how to turn it on: [docs/online-saving.md](docs/online-saving.md).
+
 The file format is documented in [docs/file-format.md](docs/file-format.md).
 
 Versions: click **Main** next to the document name to create a named version (a frozen copy), restore one into Main (what you had is saved as a version first, and Ctrl+Z undoes the restore), or open one as a new document. Versions live in IndexedDB under `ver:<document id>` (`src/model/versions.ts`) and travel inside `.robshape` files and backups.
@@ -121,6 +123,7 @@ npm run rs -- step bracket.robshape bracket.step
 | --- | --- |
 | `src/App.tsx` | Workspace: document + undo history, tab bar, toolbar/panel slots, autosave. Mounts one editor per active tab. |
 | `src/model/` | `document.ts` (all JSON types: tabs, features, instances, mates, groups, imports), `history.ts` (undo), `store.ts` (IndexedDB), `docFile.ts` (the .robshape file: gzipped JSON of the document plus its imported STEP data, typed arrays as base64), `backup.ts` (automatic backups to a folder you pick: latest copy per document plus one per day in History/), `useParts.ts` (Part Studio builds and imported meshes an assembly can use). |
+| `src/cloud/`, `server/` | Online saving: the app's side and the Cloudflare server (off unless built with `npm run build:online`). |
 | `src/kernel/` | `kernel.js` (feature replay, meshing, mate connectors, STEP import; framework-free, also runs in Node), `worker.js`, `client.ts` (one shared worker, cached rebuilds). |
 | `src/viewer/` | Shared three.js `Viewer` (Onshape mouse mapping, view cube, picking hooks via `viewer.interaction`, `overlay` group), `meshObject.ts`. |
 | `src/partstudio/` | `PartStudioEditor.tsx` (toolbars, feature dialogs, picking), `sketcher.ts` (sketch mode UI), `solver.ts` (constraint solver + DOF), `sketchOps.ts` (trim, fillet, offset, mirror, pattern, project), `FeatureList.tsx`. |

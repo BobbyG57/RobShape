@@ -7,6 +7,8 @@ import { scheduleBackup } from '../model/backup';
 interface Props {
   docId: string;
   doc: RsDocument;
+  /** someone else is editing: versions can be opened as a new document, not added, restored or deleted */
+  viewOnly?: boolean;
   /** small picture of the current view for the version list */
   snapshot: () => string | undefined;
   /** put a version's content back as the document (undoable) */
@@ -23,7 +25,7 @@ const when = (t: number) =>
  * restore one (the current state is kept as a version first, and Ctrl+Z undoes the restore), open one as a new
  * document, or delete one.
  */
-export function VersionsButton({ docId, doc, snapshot, onRestore, onOpenCopy }: Props) {
+export function VersionsButton({ docId, doc, viewOnly, snapshot, onRestore, onOpenCopy }: Props) {
   const versions = useVersions(docId) ?? [];
   const [open, setOpen] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -77,7 +79,7 @@ export function VersionsButton({ docId, doc, snapshot, onRestore, onOpenCopy }: 
         <div className="versions-panel" role="dialog" aria-label="Versions">
           <div className="versions-head">
             <h3>Versions</h3>
-            {!creating && <button className="btn small primary" onClick={startCreate}>{icons.plus} Create version</button>}
+            {!creating && !viewOnly && <button className="btn small primary" onClick={startCreate}>{icons.plus} Create version</button>}
           </div>
           {creating && (
             <form className="versions-form" onSubmit={(e) => { e.preventDefault(); void create(); }}>
@@ -109,9 +111,9 @@ export function VersionsButton({ docId, doc, snapshot, onRestore, onOpenCopy }: 
                   {v.description && <span className="version-desc">{v.description}</span>}
                 </div>
                 <div className="version-actions">
-                  <button className="tool-btn icon-only" title="Restore this version into Main (Ctrl+Z undoes it)" onClick={() => void restore(v)}>{icons.restoreVersion}</button>
+                  {!viewOnly && <button className="tool-btn icon-only" title="Restore this version into Main (Ctrl+Z undoes it)" onClick={() => void restore(v)}>{icons.restoreVersion}</button>}
                   <button className="tool-btn icon-only" title="Open as a new document" onClick={() => { setOpen(false); onOpenCopy(v); }}>{icons.newDoc}</button>
-                  {armed === v.id ? (
+                  {viewOnly ? null : armed === v.id ? (
                     <button className="btn small danger" onClick={() => { setArmed(null); void deleteVersion(docId, v.id).then(() => scheduleBackup(docId)); }}>Delete</button>
                   ) : (
                     <button className="tool-btn icon-only" title="Delete version" onClick={() => setArmed(v.id)}>{icons.trash}</button>

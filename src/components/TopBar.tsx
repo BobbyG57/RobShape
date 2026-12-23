@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { icons } from './icons';
 import { BackupChip } from './BackupChip';
+import { useOnlineStatus } from '../cloud/sync';
+import { OnlineChip } from '../cloud/ui';
 import type { KernelState } from '../kernel/types';
 import { LENGTH_UNITS, type LengthUnit } from '../model/units';
 
@@ -22,6 +24,7 @@ interface Props {
 }
 
 export function TopBar({ docName, onRename, units, onUnits, kernel, onHome, onNew, onOpen, onDownload, onImport, onOnshape, versions }: Props) {
+  const { email } = useOnlineStatus();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(docName);
   const [menu, setMenu] = useState(false);
@@ -90,6 +93,7 @@ export function TopBar({ docName, onRename, units, onUnits, kernel, onHome, onNe
           {versions}
         </div>
         <div className="docbar-right">
+          <OnlineChip />
           <BackupChip />
           <span className={'kernel-chip ' + kstat.cls} title={kstat.title}>{kstat.text}</span>
           <select
@@ -101,7 +105,7 @@ export function TopBar({ docName, onRename, units, onUnits, kernel, onHome, onNe
           >
             {LENGTH_UNITS.map(([u, name]) => <option key={u} value={u} title={name}>{u}</option>)}
           </select>
-          <div className="avatar" title="Robert">R</div>
+          <div className="avatar" title={email ?? 'Robert'}>{(email ?? 'R')[0].toUpperCase()}</div>
         </div>
       </div>
     </header>

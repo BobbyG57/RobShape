@@ -44,6 +44,7 @@ The source of truth for every field is the TypeScript in `src/model/document.ts`
 | `saved` | When the file was written (ISO 8601, UTC). |
 | `doc` | The document (below). |
 | `versions` | Named versions, newest first. Each is `{id, name, description?, created, auto?, thumb?, doc}`: `created` is milliseconds since 1970, `auto` marks versions the app made itself (such as "Before restoring X"), `thumb` is a small PNG data URL and `doc` is a full document as it stood. |
+| `place` | Optional. Names of the folders the document sat in on the documents page, outermost first. Written by folder backups, so a whole library can be brought back in place. |
 | `files` | Imported STEP data, keyed by import id. `step` is the original STEP file's bytes; `meshes` is the display mesh of each solid, kept so the file opens without re-reading the STEP. |
 
 An older export, a plain uncompressed JSON document with no wrapper (`.robshape.json`), still opens.

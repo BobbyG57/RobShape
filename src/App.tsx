@@ -20,6 +20,10 @@ import { DOC_FILE_ACCEPT, downloadDocFile, openDocFile } from './model/docFile';
 import { scheduleBackup } from './model/backup';
 import { COMMANDS, describeCommands, runCommand, searchCommands } from './commands/commands';
 import { blankDocument, createDoc, loadDoc, loadLibrary, markOpened, saveDoc, setThumb } from './model/library';
+import { ONLINE } from './model/hooks';
+import { closeOnline, openOnline, useEditing } from './cloud/editing';
+import { startOnline } from './cloud/sync';
+import { ViewOnlyBanner } from './cloud/ui';
 import { Home } from './home/Home';
 import { rememberUnits, setUnits } from './model/units';
 import { useInsertableParts } from './model/useParts';
@@ -33,10 +37,16 @@ const docIdFromHash = () => /^#\/d\/([\w-]+)/.exec(location.hash)?.[1] ?? null;
 /** Files to import into a document once it opens (from the home page's Import). */
 const pendingImports = new Map<string, File[]>();
 
+if (ONLINE) void startOnline();
+
 export default function App() {
   const [docId, setDocId] = useState(docIdFromHash);
   const [loaded, setLoaded] = useState<{ id: string; doc: RsDocument } | null>(null);
-  const [missing, setMissing] = useState(false);
+  const [missing, setMissing] = useState<string | null>(null);
+  const [opening, setOpening] = useState('Opening document…');
+  /** online saving: a note to show in the document opened next, and a counter that shows the document again from storage */
+  const note = useRef<string | null>(null);
+  const [shown, setShown] = useState(0);
   useEffect(() => {
     const on = () => setDocId(docIdFromHash());
     window.addEventListener('hashchange', on);
@@ -44,17 +54,32 @@ export default function App() {
   }, []);
   useEffect(() => {
     setLoaded(null);
-    setMissing(false);
+    setMissing(null);
+    setOpening('Opening document…');
     if (!docId) return;
     let live = true;
+    const show = async () => {
+      const doc = await loadDoc(docId);
+      if (!live) return;
+      if (doc) {
+        setLoaded({ id: docId, doc });
+        setShown((n) => n + 1);
+      } else setMissing(ONLINE ? "That document isn't online or in this browser. It may have been deleted." : "That document isn't in this browser.");
+    };
     loadLibrary()
-      .then(() => loadDoc(docId))
-      .then((doc) => {
-        if (!live) return;
-        if (doc) setLoaded({ id: docId, doc });
-        else setMissing(true);
-      });
-    return () => void (live = false);
+      .then(() => (ONLINE ? openOnline(docId, {
+        onReload: () => void show(),
+        onMoved: (_from, to) => {
+          note.current = 'This document was changed on another computer. Your changes are kept here, in a copy.';
+          location.hash = `#/d/${to}`;
+        },
+      }, (s) => live && setOpening(s)) : undefined))
+      .then(show)
+      .catch((err) => live && setMissing(`Could not open the document: ${err instanceof Error ? err.message : err}`));
+    return () => {
+      live = false;
+      if (ONLINE) void closeOnline(docId);
+    };
   }, [docId]);
 
   const openDoc = useCallback((id: string, files?: File[]) => {
@@ -70,12 +95,12 @@ export default function App() {
   if (missing)
     return (
       <div className="app-loading">
-        <p>That document isn't in this browser.</p>
+        <p>{missing}</p>
         <button className="btn primary" onClick={goHome}>Go to documents</button>
       </div>
     );
-  if (!loaded || loaded.id !== docId) return <div className="app-loading">Opening document…</div>;
-  return <Workspace key={loaded.id} docId={loaded.id} initial={loaded.doc} onHome={goHome} onOpenDoc={openDoc} />;
+  if (!loaded || loaded.id !== docId) return <div className="app-loading">{opening}</div>;
+  return <Workspace key={`${loaded.id}:${shown}`} note={note} docId={loaded.id} initial={loaded.doc} onHome={goHome} onOpenDoc={openDoc} />;
 }
 
 interface WorkspaceProps {
@@ -83,10 +108,15 @@ interface WorkspaceProps {
   initial: RsDocument;
   onHome: () => void;
   onOpenDoc: (id: string) => void;
+  /** a message to show once, on opening */
+  note: { current: string | null };
 }
 
-function Workspace({ docId, initial, onHome, onOpenDoc }: WorkspaceProps) {
-  const h = useHistory<RsDocument>(initial);
+function Workspace({ docId, initial, onHome, onOpenDoc, note }: WorkspaceProps) {
+  // someone else is editing (online saving only): the document can be looked at but not changed
+  const viewOnly = useRef(false);
+  viewOnly.current = useEditing()?.mode === 'view';
+  const h = useHistory<RsDocument>(initial, viewOnly);
   const { doc } = h;
   const [activeId, setActiveId] = useState(doc.tabs[0].id);
   const [viewer, setViewer] = useState<Viewer | null>(null);
@@ -123,9 +153,10 @@ function Workspace({ docId, initial, onHome, onOpenDoc }: WorkspaceProps) {
     markOpened(docId);
     document.title = `${initial.name} - RobShape`;
     // a fresh thumbnail once the model has had time to build, and again when leaving
-    const t = setTimeout(() => { const s = viewerRef.current?.snapshot(); if (s) setThumb(docId, s); }, 4000);
+    const t = setTimeout(() => { if (viewOnly.current) return; const s = viewerRef.current?.snapshot(); if (s) setThumb(docId, s); }, 4000);
     return () => {
       clearTimeout(t);
+      if (viewOnly.current) return;
       const s = viewerRef.current?.snapshot();
       if (s) setThumb(docId, s);
       document.title = 'RobShape';
@@ -144,6 +175,11 @@ function Workspace({ docId, initial, onHome, onOpenDoc }: WorkspaceProps) {
     clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 3600);
   }, []);
+
+  useEffect(() => {
+    if (note.current) showToast(note.current);
+    note.current = null;
+  }, [note, showToast]);
 
   const { commit, mutate, checkpoint, undo, redo } = h;
   // the document's length unit drives every input and label (src/model/units.ts)
@@ -243,6 +279,7 @@ function Workspace({ docId, initial, onHome, onOpenDoc }: WorkspaceProps) {
       search: (q: string) => searchCommands(q).map((c) => `${c.id}  ${c.title}`),
       doc: () => structuredClone(latest.current ?? docRef.current),
       run: (id: string, args: Record<string, unknown> = {}) => {
+        if (viewOnly.current) throw new Error('This document is view only: someone else is editing it');
         const names = [...partsRef.current.byKey.values()].flatMap((p) => (p.source.kind === 'studio' ? [{ tab: p.source.tab, id: p.source.part, name: p.name }] : []));
         const res = runCommand(latest.current ?? docRef.current, id, args, names);
         latest.current = res.doc;
@@ -341,6 +378,7 @@ function Workspace({ docId, initial, onHome, onOpenDoc }: WorkspaceProps) {
           <VersionsButton
             docId={docId}
             doc={doc}
+            viewOnly={viewOnly.current}
             snapshot={() => viewerRef.current?.snapshot() ?? undefined}
             onRestore={(v) => {
               commit((d) => ({ ...structuredClone(v.doc), name: d.name }));
@@ -359,6 +397,7 @@ function Workspace({ docId, initial, onHome, onOpenDoc }: WorkspaceProps) {
         <aside className="left" ref={setPanelEl} />
         <div className="viewport-wrap">
           <Viewport onReady={setViewer} scope={active.id} />
+          <ViewOnlyBanner onToast={showToast} />
           {hint && <div className="vp-hint">{hint}</div>}
           {toast && <div className="toast" role="status">{toast}</div>}
           {kstate.phase !== 'ready' && (

@@ -63,6 +63,8 @@ async function importsFor(features, upTo) {
 
 // Only the newest rebuild per channel (one channel per Part Studio) is worth doing.
 const latest = new Map();
+// The model before the feature being edited (kernel.js rebuild, resume).
+const before = {};
 onmessage = async (ev) => {
   const msg = ev.data;
   if (msg.type === 'rebuild') {
@@ -73,7 +75,7 @@ onmessage = async (ev) => {
     try {
       const imports = await importsFor(msg.features, msg.upTo);
       if (latest.get(msg.channel) !== msg.reqId) return postMessage({ type: 'superseded', reqId: msg.reqId });
-      const { bodies, status, curves } = rebuild(msg.features, { upTo: msg.upTo, imports });
+      const { bodies, status, curves } = rebuild(msg.features, { upTo: msg.upTo, imports, quick: msg.live, resume: msg.at ? { at: msg.at, store: before } : undefined });
       const meshes = meshBodies(bodies);
       const lines = meshCurves(curves);
       for (const b of [...bodies, ...curves]) try { (b.shape || b.wire).delete(); } catch { /* freed */ }

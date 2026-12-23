@@ -205,14 +205,24 @@ export function projectLinked(sk, frame, bodies) {
 const toPlane = (fr) => new R.Plane(fr.o, fr.x, fr.n);
 
 // ---------- feature replay ----------
-export function rebuild(features, { upTo = features.length, imports = new Map() } = {}) {
-  const bodies = []; // {id, name, shape}
-  const status = {};
+/**
+ * Replays features into solids.
+ * resume: {at, store}: while one feature is edited over and over, `store` keeps the model just before it (index
+ *   `at`), so only that feature and the ones after it are replayed. The store is filled and checked here; the
+ *   caller only holds on to it.
+ * quick: for a size being dragged: a feature that fails says so without the slow search for the cause.
+ */
+export function rebuild(features, { upTo = features.length, imports = new Map(), resume, quick = false } = {}) {
   const byId = Object.fromEntries(features.map((f) => [f.id, f]));
-  const frames = {}; // sketch id -> frame, resolved when the sketch replays
-  const curves = []; // {id, name, wire}: helixes (shown in the view, usable as sweep paths)
-  const fixed = new Map(); // feature id -> the feature with its face/edge references updated (refs.js)
-  for (let fi = 0; fi < Math.min(upTo, features.length); fi++) {
+  const kept = resume && resume.at > 0 && resume.at < upTo ? storedModel(resume, features) : null;
+  const bodies = kept ? kept.bodies : []; // {id, name, shape}
+  const status = kept ? kept.status : {};
+  const frames = kept ? kept.frames : {}; // sketch id -> frame, resolved when the sketch replays
+  const curves = kept ? kept.curves : []; // {id, name, wire}: helixes (shown in the view, usable as sweep paths)
+  const fixed = kept ? kept.fixed : new Map(); // feature id -> the feature with its face/edge references updated (refs.js)
+  if (kept) Object.assign(byId, kept.replaced);
+  for (let fi = kept ? resume.at : 0; fi < Math.min(upTo, features.length); fi++) {
+    if (!kept && resume && fi === resume.at && fi > 0) storeModel(resume, features, { bodies, status, frames, curves, fixed, byId });
     let f = features[fi];
     if (f.suppressed) { status[f.id] = { ok: true, suppressed: true }; continue; }
     const before = bodies.map((b) => [b, b.shape]);
@@ -323,6 +333,7 @@ export function rebuild(features, { upTo = features.length, imports = new Map() 
           const smooth = smoothEdges(body.shape, idxs);
           if (idxs.some((i) => smooth[i])) throw new Error('A selected edge is smooth (its faces already blend into each other) or a seam, so it cannot be rounded. Pick a sharp edge.');
           const res = tryRound(body.shape, sel, r, f.type, lenient.get(body));
+          if (!res && quick) throw new Error(`${f.type === 'fillet' ? 'Fillet' : 'Chamfer'} fails at ${fmtMM(r)}`);
           if (!res) throw memoDiagnosis(f, body, () => roundFailure(f, body, idxs, sel, r, lenient.get(body)));
           body.shape = res;
         }
@@ -337,6 +348,7 @@ export function rebuild(features, { upTo = features.length, imports = new Map() 
           if (sel.length !== idxs.length) throw new Error('Face reference lost (part changed)');
           // Replicad only calls filter.find(shape); hand it the picked faces directly.
           const res = tryShell(body.shape, sel, t, shellOutward(f));
+          if (!res && quick) throw new Error(`Shell fails at ${fmtMM(t)}`);
           if (!res) throw memoDiagnosis(f, body, () => shellFailure(f, body, idxs, t));
           body.shape = res;
         }
@@ -375,6 +387,29 @@ export function rebuild(features, { upTo = features.length, imports = new Map() 
   }
   for (const [id, f] of fixed) if (status[id]?.ok) status[id].fixed = f;
   return { bodies, status, curves };
+}
+
+/** What the model before feature `at` depends on: the features up to there, and planes, which can be used from anywhere. */
+const modelKey = (features, at) => JSON.stringify([features.slice(0, at), features.slice(at).filter((f) => f.type === 'plane')]);
+const copyBodies = (list) => list.map((b) => ({ ...b, shape: b.shape.clone() }));
+const copyCurves = (list) => list.map((c) => ({ ...c, wire: c.wire.clone() }));
+
+function storeModel({ at, store }, features, m) {
+  dropStoredModel(store);
+  const replaced = {};
+  for (const f of features.slice(0, at)) if (m.byId[f.id] !== f) replaced[f.id] = m.byId[f.id];
+  store.model = { key: modelKey(features, at), bodies: copyBodies(m.bodies), curves: copyCurves(m.curves), status: { ...m.status }, frames: { ...m.frames }, fixed: new Map(m.fixed), replaced };
+}
+function storedModel({ at, store }, features) {
+  const m = store.model;
+  if (!m || m.key !== modelKey(features, at)) return null;
+  const status = Object.fromEntries(Object.entries(m.status).map(([id, s]) => [id, { ...s }]));
+  return { ...m, bodies: copyBodies(m.bodies), curves: copyCurves(m.curves), status, frames: { ...m.frames }, fixed: new Map(m.fixed) };
+}
+export function dropStoredModel(store) {
+  for (const b of store.model?.bodies ?? []) b.shape.delete();
+  for (const c of store.model?.curves ?? []) c.wire.delete();
+  store.model = null;
 }
 
 // ---------- failures that point at their cause ----------

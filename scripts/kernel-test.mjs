@@ -379,5 +379,42 @@ const boxFeats = [
   const gone = run({ op: 'add', scope: ['nope'] });
   check(!gone.st.ok && /Missing item/.test(gone.st.error), `a picked part that is gone is reported (${gone.st.error})`);
 }
+{
+  // editing one feature over and over: the model before it is kept, and gives the same parts as a full replay
+  const rect = (id, a, b, offset = 0) => ({ id, type: 'sketch', name: id, plane: 'XY', offset, ents: [{ id: id + 'r', t: 'rect', p: [a, b] }] });
+  const holes = (id, n, r, offset) => ({ id, type: 'sketch', name: id, plane: 'XY', offset, ents: Array.from({ length: n }, (_, i) => ({ id: id + i, t: 'circle', c: [-60 + (120 * i) / (n - 1), i % 2 ? 25 : -25], r })) });
+  const box0 = [rect('b1', [-75, -45], [75, 45]), { id: 'BX', type: 'extrude', name: 'Box', sketch: 'b1', depth: 40, op: 'new' }];
+  const at = (sh, want) => sh.edges.map((e, i) => [e, i]).filter(([e]) => want(e)).map(([, i]) => ({ b: 'BX', e: i }));
+  const upright = at(rebuild(box0).bodies[0].shape, (e) => Math.abs(e.tangentAt(0.5).z) > 0.99);
+  const make = (d, size = 3) => [...box0,
+    { id: 'rf', type: 'fillet', name: 'Corners', radius: 8, edges: upright },
+    rect('p1', [-69, -39], [69, 39], 3), { id: 'pk', type: 'extrude', name: 'Pocket', sketch: 'p1', depth: 60, op: 'remove' },
+    holes('h1', 12, 3, 0), { id: 'hx', type: 'extrude', name: 'Posts', sketch: 'h1', depth: d, op: 'add' },
+    holes('h2', 12, 1.2, 5), { id: 'hc', type: 'extrude', name: 'Pilots', sketch: 'h2', depth: 100, op: 'remove' },
+    { id: 'pl', type: 'plane', name: 'Late plane', base: 'XY', offset: size }];
+  const shape = (r) => JSON.stringify([r.bodies.map((b) => [b.id, vol(b.shape).toFixed(4), b.shape.faces.length]), Object.entries(r.status).map(([k, x]) => [k, x.ok, !!x.fixed])]);
+  const store = {}, resume = { at: 6, store };
+  const timed = (fn) => { const t = performance.now(); const r = fn(); return [r, performance.now() - t]; };
+  rebuild(make(20), { resume });
+  const first = store.model;
+  let same = true, full = 0, fast = 0;
+  for (const d of [22, 25, 30, 20]) {
+    const [a, ta] = timed(() => rebuild(make(d)));
+    const [b, tb] = timed(() => rebuild(make(d), { resume }));
+    same &&= shape(a) === shape(b);
+    full += ta; fast += tb;
+  }
+  check(same && store.model === first, `a kept model gives the same parts (${Math.round(full / 4)} ms in full, ${Math.round(fast / 4)} ms with it)`);
+  const changed = make(20); changed[2] = { ...changed[2], radius: 5 };
+  check(shape(rebuild(changed, { resume })) === shape(rebuild(changed)) && store.model !== first, 'an earlier change is noticed');
+  const second = store.model;
+  rebuild(make(20, 9), { resume });
+  check(store.model !== second, 'so is a plane further down');
+  const big = [...box0, { id: 'rf', type: 'fillet', name: 'Corners', radius: 90, edges: upright }];
+  const [slow] = timed(() => rebuild(big).status.rf), [quick, tq] = timed(() => rebuild(big, { quick: true }).status.rf);
+  check(!slow.ok && slow.cause && !quick.ok && !quick.cause, `a quick failure skips the search for its cause (${Math.round(tq)} ms)`);
+  const [, tm] = timed(() => meshBodies(rebuild(make(20), { resume }).bodies));
+  console.log(`     (rebuild and mesh: ${Math.round(tm)} ms)`);
+}
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

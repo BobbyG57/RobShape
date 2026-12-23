@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import * as THREE from 'three';
 import { kernel } from '../kernel/client';
 import { storeStepBytes } from '../model/store';
-import type { FailureCause, MeshPart, RebuildResult } from '../kernel/types';
+import type { FailureCause, MeshPart } from '../kernel/types';
 import {
   endIndex,
   nextName,
@@ -30,6 +30,9 @@ import { icons, type IconName } from '../components/icons';
 import { Sketcher, entityLine, SKETCH_COLORS, type SketchStatus, type SketchTool } from './sketcher';
 import { FeatureList } from './FeatureList';
 import { applyProjections, applyRefFixes } from './linked';
+import { DragHandle } from './DragHandle';
+import { handleFor } from './handles';
+import { useBuild, type Build } from './useBuild';
 import { dropOpenSketch, keepOpenSketch, openSketchOf } from './openSketch';
 import { setUndoScope, type UndoScope } from '../model/history';
 import { FEATURE_TITLE, meta } from '../commands/commands';
@@ -132,28 +135,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
   const [importing, setImporting] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [editing, setEditing] = useState<Editing | null>(null);
-  const [result, setResult] = useState<RebuildResult | null>(null);
-  const [building, setBuilding] = useState(true);
   const [selParts, setSelParts] = useState<string[]>([]);
-  /** Download a STEP of the given parts (default: the selected parts, or all when none are selected). */
-  const exportStep = useCallback(async (ids?: string[]) => {
-    const pick = ids ?? selParts;
-    const names = (result?.bodies ?? []).filter((b) => pick.includes(b.id)).map((b) => b.name);
-    setExporting(true);
-    try {
-      const bytes = await kernel.exportStep(ps.features, endIndex(ps), pick);
-      const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'model/step' }));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${(names.length === 1 ? names[0] : ps.name).replace(/[^\w\- ]+/g, '_') || 'parts'}.step`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
-    } catch (err) {
-      onToast?.('STEP export failed: ' + (err instanceof Error ? err.message : String(err)));
-    } finally {
-      setExporting(false);
-    }
-  }, [ps, selParts, result, onToast]);
   const [selPlane, setSelPlane] = useState<PlaneSel | null>(null);
   const [hoverPick, setHoverPick] = useState<PlaneSel | null>(null);
   const [fade, setFade] = useState(false);
@@ -176,8 +158,11 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
   const end = endIndex(ps);
 
   // ---------- what to build ----------
-  const build = useMemo(() => {
+  /** the size of the edited feature is being dragged in the view */
+  const [dragging, setDragging] = useState(false);
+  const build = useMemo((): Build => {
     if (!editing) return { features: ps.features, upTo: end };
+    const live = dragging;
     const features = [...ps.features];
     let upTo: number;
     if (editing.isNew) {
@@ -190,46 +175,36 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     if (PICKS_GEOMETRY.has(editing.draft.type)) upTo = editing.index;
     // a helix changes no part, so it is shown while editing; later features stay out so picks match
     if (editing.draft.type === 'helix') upTo = editing.index + 1;
-    return { features, upTo };
-  }, [ps.features, end, editing]);
+    return { features, upTo, at: editing.index, live };
+  }, [ps.features, end, editing, dragging]);
 
   // result preview for features picked on the model before them (draft, split, fillet...): drawn as edges
   const previewBuild = useMemo(() => {
     if (!editing || !PICKS_GEOMETRY.has(editing.draft.type)) return null;
-    return { features: build.features, upTo: editing.index + 1 };
+    return { ...build, upTo: editing.index + 1 };
   }, [editing, build]);
-  const [preview, setPreview] = useState<RebuildResult | null>(null);
-  useEffect(() => {
-    setPreview(null);
-    if (!previewBuild) return;
-    let live = true;
-    const t = setTimeout(() => {
-      kernel.rebuild(ps.id + ':preview', previewBuild.features, previewBuild.upTo).then((r) => live && r && setPreview(r), () => {});
-    }, 120);
-    return () => {
-      live = false;
-      clearTimeout(t);
-    };
-  }, [ps.id, previewBuild]);
+  const { result: preview } = useBuild(ps.id + ':preview', previewBuild, 120);
+  const { result, building } = useBuild(ps.id + ':edit', build, 40);
 
-  useEffect(() => {
-    let live = true;
-    setBuilding(true);
-    const t = setTimeout(() => {
-      kernel.rebuild(ps.id + ':edit', build.features, build.upTo).then(
-        (r) => {
-          if (!live || !r) return;
-          setResult(r);
-          setBuilding(false);
-        },
-        () => live && setBuilding(false),
-      );
-    }, 40);
-    return () => {
-      live = false;
-      clearTimeout(t);
-    };
-  }, [ps.id, build]);
+  /** Download a STEP of the given parts (default: the selected parts, or all when none are selected). */
+  const exportStep = useCallback(async (ids?: string[]) => {
+    const pick = ids ?? selParts;
+    const names = (result?.bodies ?? []).filter((b) => pick.includes(b.id)).map((b) => b.name);
+    setExporting(true);
+    try {
+      const bytes = await kernel.exportStep(ps.features, endIndex(ps), pick);
+      const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'model/step' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(names.length === 1 ? names[0] : ps.name).replace(/[^\w\- ]+/g, '_') || 'parts'}.step`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (err) {
+      onToast?.('STEP export failed: ' + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setExporting(false);
+    }
+  }, [ps, selParts, result, onToast]);
 
   // converted (U) edges follow model changes: write re-projected geometry back into their sketches
   useEffect(() => {
@@ -1186,6 +1161,11 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     : [];
   const partName = (id: string) => objects.find((o) => o.id === id)?.part.name ?? 'Missing part';
 
+  // ---------- drag handle ----------
+  const shownParts = useMemo(() => objects.map((o) => o.part), [objects]);
+  const handle = useMemo(() => (draft && !editing?.pickPlane ? handleFor(draft, build.features, result, shownParts) : null), [draft, editing?.pickPlane, build.features, result, shownParts]);
+  const handleFormula = handle ? draft?.exprs?.[handle.field] : undefined;
+
   let dialog: React.ReactNode = null;
   if (editing && draft) {
     const upd = (patch: Partial<Feature>) =>
@@ -1832,6 +1812,21 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       <Toolbar groups={isSketching ? sketchTools : modelTools} target={toolbarEl} compact={isSketching} />
       {panel}
       {banner}
+      {handle && (
+        <DragHandle
+          key={editing!.draft.id + handle.field}
+          viewer={viewer}
+          handle={handle}
+          formula={handleFormula}
+          onDrag={(v) => setDraft((d) => ({ ...d, ...handle.patch(v) }) as Feature)}
+          onDragging={setDragging}
+          onType={() => {
+            const row = [...(panelEl?.querySelectorAll('.feature-dialog .fd-field') ?? [])].find((x) => x.firstElementChild?.textContent === handle.label);
+            row?.querySelector('input')?.select();
+          }}
+          onLocked={() => onToast?.(`${handle.label} follows ${handleFormula}. Change the variable, or type a value in the dialog`)}
+        />
+      )}
       <ContextMenu menu={ctx.menu} onClose={ctx.close} />
       <input
         ref={stepInput}

@@ -62,12 +62,19 @@ class KernelClient {
     });
   }
 
-  /** Rebuild a Part Studio. `channel` lets a newer request for the same tab cancel an older one; null = superseded. */
-  rebuild(channel: string, features: Feature[], upTo: number): Promise<RebuildResult | null> {
-    const key = JSON.stringify([upTo, features]);
+  /**
+   * Rebuild a Part Studio. `channel` lets a newer request for the same tab cancel an older one; null = superseded.
+   * at: index of the feature being edited, so the model before it can be kept. live: a size being dragged; failures
+   * come back without their cause, and results are not cached.
+   */
+  rebuild(channel: string, features: Feature[], upTo: number, { at, live }: { at?: number; live?: boolean } = {}): Promise<RebuildResult | null> {
+    // later features change nothing, except planes, which can be used from anywhere
+    const key = JSON.stringify([upTo, features.slice(0, upTo), features.slice(upTo).filter((f) => f.type === 'plane')]);
     const hit = this.cache.get(key);
     if (hit) return hit;
-    const p = this.send<RebuildResult | null>({ type: 'rebuild', channel, features, upTo }).then((r) => {
+    const msg = { type: 'rebuild', channel, features, upTo, at, live };
+    if (live) return this.send<RebuildResult | null>(msg);
+    const p = this.send<RebuildResult | null>(msg).then((r) => {
       if (!r) this.cache.delete(key);
       return r;
     });

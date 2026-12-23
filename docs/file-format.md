@@ -13,7 +13,7 @@ for tab in f["doc"]["tabs"]:
     print(tab["kind"], tab["name"])
 ```
 
-The source of truth for every field is the TypeScript in `src/model/document.ts` (the document), `src/model/versions.ts` (versions) and `src/model/docFile.ts` (the wrapper). This page describes version 1 as written by RobShape on 2026-12-21.
+The source of truth for every field is the TypeScript in `src/model/document.ts` (the document), `src/model/versions.ts` (versions) and `src/model/docFile.ts` (the wrapper). This page describes version 1 as written by RobShape on 2026-12-23. Variables were added that day; older versions of RobShape open such files, keep the sizes and drop the variables.
 
 ## Conventions
 
@@ -58,6 +58,25 @@ An older export, a plain uncompressed JSON document with no wrapper (`.robshape.
 | `units` | Units shown to the user: `mm`, `in` or `ft`. Geometry is still mm. |
 | `tabs` | Part Studios and Assemblies, in tab order. |
 | `imports` | STEP files imported into the document: `{id, name, fileName, parts: [{id, name}], occurrences?}`. `occurrences` lists where the file placed each copy of a part (`{part, T, path}`). |
+| `variables` | Optional. Named values for the whole document (below). |
+
+### Variables and formulas
+
+```json
+"variables": [
+  { "id": "var_...", "name": "width", "kind": "length", "value": 80 },
+  { "id": "var_...", "name": "half", "kind": "length", "value": 40, "expr": "#width / 2" }
+]
+```
+
+`kind` is `length` (value in mm) or `number` (a count, a ratio or degrees). Names are letters, digits and `_`, unique whatever the case. `expr` is there only when the variable uses others.
+
+A number that follows a variable is stored as usual, with its formula beside it:
+
+- Features and sketch entities: `exprs`, by field name, such as `"depth": 45, "exprs": {"depth": "#half + 5 mm"}`. On entities the fields are `d`, `dd` and `dr`.
+- Angle constraints: `expr`.
+
+The stored number is always the formula's current result, so a reader that only needs geometry can ignore `variables`, `exprs` and `expr`. To change a size that has a formula, change the variable, or change the number and remove its formula; otherwise RobShape works the number out again from the formula at the next change. In formulas, bare numbers next to lengths carry a unit (`#half + 5 mm`), one without is mm.
 
 ### Part Studio tab
 
@@ -68,7 +87,7 @@ An older export, a plain uncompressed JSON document with no wrapper (`.robshape.
 
 `features` is the feature history in order. `rollback` is the index of the first feature that is rolled back (not built), or `null` for the end. The parts are never stored: RobShape rebuilds them by replaying the features with OpenCascade.
 
-Every feature has `id`, `name`, `type` and optionally `suppressed: true`. A part's id is the id of the feature that created it. Splits add `.<feature id>.<n>` for extra pieces, and imported parts are `<import feature id>:<solid id>`.
+Every feature has `id`, `name`, `type` and optionally `suppressed: true` and `exprs` (formulas). A part's id is the id of the feature that created it. Splits add `.<feature id>.<n>` for extra pieces, and imported parts are `<import feature id>:<solid id>`.
 
 | `type` | Inputs |
 | --- | --- |

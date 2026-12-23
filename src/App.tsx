@@ -20,13 +20,18 @@ import { useHistory } from './model/history';
 import { DOC_FILE_ACCEPT, downloadDocFile, openDocFile } from './model/docFile';
 import { scheduleBackup } from './model/backup';
 import { COMMANDS, describeCommands, runCommand, searchCommands } from './commands/commands';
+import { useSearchActions, type SearchAction } from './commands/search';
+import { CommandSearch } from './ui/CommandSearch';
 import { blankDocument, createDoc, loadDoc, loadLibrary, markOpened, saveDoc, setThumb } from './model/library';
 import { ONLINE } from './model/hooks';
 import { closeOnline, openOnline, useEditing } from './cloud/editing';
 import { startOnline } from './cloud/sync';
 import { ViewOnlyBanner } from './cloud/ui';
 import { Home } from './home/Home';
-import { rememberUnits, setUnits } from './model/units';
+import { LENGTH_UNITS, rememberUnits, setUnits, setVarScope, type LengthUnit } from './model/units';
+import { evaluateVariables, refreshVariables } from './model/variables';
+import { VariablesPanel } from './ui/VariablesPanel';
+import { VariableSuggest } from './ui/VariableSuggest';
 import { useInsertableParts } from './model/useParts';
 import { PartStudioEditor } from './partstudio/PartStudioEditor';
 import { AssemblyEditor } from './assembly/AssemblyEditor';
@@ -183,7 +188,12 @@ function Workspace({ docId, initial, onHome, onOpenDoc, note }: WorkspaceProps) 
     note.current = null;
   }, [note, showToast]);
 
-  const { commit, mutate, checkpoint, undo, redo } = h;
+  const { mutate, checkpoint, undo, redo } = h;
+  // every change goes through here, so numbers with formulas always match the variables
+  const commitRaw = h.commit;
+  const commit = useCallback((fn: (d: RsDocument) => RsDocument) => commitRaw((d) => refreshVariables(fn(d))), [commitRaw]);
+  const [showVars, setShowVars] = useState(false);
+  useLayoutEffect(() => setVarScope(evaluateVariables(doc.variables ?? []).scope), [doc.variables]);
   // Mates follow their parts: after a Part Studio rebuild, find every mate's connector again and keep its new
   // id and signature (no undo step). Runs in every tab, so mates are up to date before their assembly is opened.
   useEffect(() => {
@@ -353,6 +363,37 @@ function Workspace({ docId, initial, onHome, onOpenDoc, note }: WorkspaceProps) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kstate.phase, docId]);
 
+  // ---- command search (S or Ctrl+K) ----
+  const [searching, setSearching] = useState(false);
+  const closeSearch = useCallback(() => setSearching(false), []);
+  const changeUnits = (units: LengthUnit) => { rememberUnits(units); commit((d) => ({ ...d, units })); };
+  useSearchActions('document', [
+    { id: 'doc.variables', title: 'Variables', icon: icons.variable, aliases: ['parameters', 'equations', 'formulas'], run: () => setShowVars(true) },
+    { id: 'edit.undo', title: 'Undo', icon: icons.undo, shortcut: 'Ctrl+Z', quiet: true, disabled: h.canUndo ? undefined : 'Nothing to undo', run: undo },
+    { id: 'edit.redo', title: 'Redo', icon: icons.redo, shortcut: 'Ctrl+Y', quiet: true, disabled: h.canRedo ? undefined : 'Nothing to redo', run: redo },
+    { id: 'tab.partStudio', title: 'Create Part Studio', icon: icons.partStudioTab, aliases: ['new part studio', 'add tab'], quiet: true, run: () => addTab('partStudio') },
+    { id: 'tab.assembly', title: 'Create Assembly', icon: icons.assemblyTab, aliases: ['new assembly', 'add tab'], quiet: true, run: () => addTab('assembly') },
+    ...doc.tabs.filter((t) => t.id !== active.id).map((t): SearchAction => ({ id: 'open.' + t.id, title: t.name, icon: t.kind === 'partStudio' ? icons.partStudioTab : icons.assemblyTab, aliases: [`go to ${t.name}`, `open ${t.name}`], note: 'open tab', quiet: true, run: () => setActiveId(t.id) })),
+    { id: 'doc.save', title: 'Save to file (.robshape)', icon: icons.download, shortcut: 'Ctrl+S', aliases: ['download', 'export document'], quiet: true, run: () => void download() },
+    { id: 'doc.open', title: 'Open document file', icon: icons.upload, aliases: ['load'], quiet: true, run: () => openInput.current?.click() },
+    { id: 'doc.new', title: 'New document', icon: icons.newDoc, quiet: true, run: () => void newDocument() },
+    { id: 'doc.home', title: 'Documents', icon: icons.home, aliases: ['home', 'all documents'], quiet: true, run: onHome },
+    { id: 'doc.import', title: 'Import STEP or Onshape export as tabs', icon: icons.importStep, aliases: ['stp'], quiet: true, run: () => importInput.current?.click() },
+    ...LENGTH_UNITS.map(([u, name]): SearchAction => ({ id: 'units.' + u, title: `Use ${name.toLowerCase()} units (${u})`, aliases: [u, 'units', u === 'mm' ? 'metric' : 'imperial'], quiet: true, disabled: (doc.units ?? 'mm') === u ? 'Already the document unit' : undefined, run: () => changeUnits(u) })),
+  ]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      const ctrlK = k === 'k' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey;
+      const plainS = k === 's' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !(e.target as HTMLElement).closest('input, select, textarea');
+      if ((!ctrlK && !plainS) || document.querySelector('.modal-scrim')) return;
+      e.preventDefault();
+      setSearching(true);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   // undo / redo
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -374,7 +415,7 @@ function Workspace({ docId, initial, onHome, onOpenDoc, note }: WorkspaceProps) 
         docName={doc.name}
         onRename={(name) => commit((d) => ({ ...d, name }))}
         units={doc.units ?? 'mm'}
-        onUnits={(units) => { rememberUnits(units); commit((d) => ({ ...d, units })); }}
+        onUnits={changeUnits}
         kernel={kstate}
         onHome={onHome}
         onNew={newDocument}
@@ -400,12 +441,17 @@ function Workspace({ docId, initial, onHome, onOpenDoc, note }: WorkspaceProps) 
         <button className="tool-btn icon-only" title="Undo (Ctrl+Z)" disabled={!h.canUndo} onClick={undo}>{icons.undo}</button>
         <button className="tool-btn icon-only" title="Redo (Ctrl+Y)" disabled={!h.canRedo} onClick={redo}>{icons.redo}</button>
         <div className="tool-slot" ref={setToolbarEl} />
+        <button className={'tool-btn icon-only' + (showVars ? ' active' : '')} title="Variables" aria-pressed={showVars} onClick={() => setShowVars(!showVars)}>{icons.variable}</button>
+        <button className="tool-btn search-btn" title="Search tools and commands (S or Ctrl+K)" onClick={() => setSearching(true)}>
+          {icons.filter}<span>Search tools</span><kbd>S</kbd>
+        </button>
       </div>
       <main className="workspace">
         <aside className="left" ref={setPanelEl} />
         <div className="viewport-wrap">
           <Viewport onReady={setViewer} scope={active.id} />
           <ViewOnlyBanner onToast={showToast} />
+          {showVars && <VariablesPanel doc={doc} commit={commit} onClose={() => setShowVars(false)} />}
           {hint && <div className="vp-hint">{hint}</div>}
           {toast && <div className="toast" role="status">{toast}</div>}
           {kstate.phase !== 'ready' && (
@@ -473,6 +519,8 @@ function Workspace({ docId, initial, onHome, onOpenDoc, note }: WorkspaceProps) 
           if (list.length) importFiles(list);
         }}
       />
+      <VariableSuggest />
+      {searching && <CommandSearch onClose={closeSearch} />}
       {onshapeHelp && <OnshapeDialog onClose={() => setOnshapeHelp(false)} onChoose={() => importInput.current?.click()} />}
       {busy && <BusyDialog text={busy} />}
       {problems && <ProblemsDialog title={problems.title} problems={problems.list} onClose={() => setProblems(null)} />}

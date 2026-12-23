@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Viewer, type DisplayMode, type ViewName } from '../viewer/Viewer';
 import { icons } from './icons';
+import { keyFor, useShortcuts, withKey } from '../commands/shortcuts';
 import { useSearchActions } from '../commands/search';
 import { MeasurePanel, SectionPanel } from './ViewTools';
 import type { SectionDef } from '../viewer/section';
@@ -44,17 +45,7 @@ export function Viewport({ onReady, scope }: Props) {
     viewer.current = v;
     if (import.meta.env.DEV) (window as unknown as { __viewer?: Viewer }).__viewer = v; // for browser tests
     onReady(v);
-    // Onshape-like view shortcuts: F fits, number keys pick standard views.
-    const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement;
-      if (t.closest('input, select, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key === 'f' || e.key === 'F') v.fit();
-      const view = VIEWS.find((x) => x.key === e.key);
-      if (view) v.setView(view.id);
-    };
-    window.addEventListener('keydown', onKey);
     return () => {
-      window.removeEventListener('keydown', onKey);
       onReady(null);
       v.dispose();
     };
@@ -80,9 +71,10 @@ export function Viewport({ onReady, scope }: Props) {
     return () => void v.sectionListeners.delete(l);
   }, [scope]);
 
+  useShortcuts(); // tooltips follow changed keys
   useSearchActions('view', [
-    { id: 'view.fit', title: 'Zoom to fit', icon: icons.fit, shortcut: 'F', aliases: ['zoom extents', 'fit all'], quiet: true, run: () => viewer.current?.fit() },
-    ...VIEWS.map((v) => ({ id: 'view.' + v.id, title: v.label, icon: v.id === 'iso' ? icons.home : icons.viewNormal, shortcut: v.key, note: 'view', aliases: [`${v.label} view`], quiet: true, run: () => viewer.current?.setView(v.id) })),
+    { id: 'view.fit', title: 'Zoom to fit', icon: icons.fit, aliases: ['zoom extents', 'fit all'], quiet: true, run: () => viewer.current?.fit() },
+    ...VIEWS.map((v) => ({ id: 'view.' + v.id, title: v.label, icon: v.id === 'iso' ? icons.home : icons.viewNormal, note: 'view', aliases: [`${v.label} view`], quiet: true, run: () => viewer.current?.setView(v.id) })),
     { id: 'view.section', title: 'Section view', icon: icons.section, aliases: ['cut view', 'cross section', 'slice view'], quiet: true, run: () => setTool('section') },
     { id: 'view.measure', title: 'Measure', icon: icons.measure, aliases: ['distance', 'ruler'], quiet: true, run: () => setTool('measure') },
     ...MODES.map((m) => ({ id: 'view.' + m.id, title: m.label, icon: icons.display, note: 'display', aliases: ['display mode'], quiet: true, run: () => { setMode(m.id); viewer.current?.setDisplayMode(m.id); } })),
@@ -93,10 +85,10 @@ export function Viewport({ onReady, scope }: Props) {
       <div className="viewport-host" ref={host} onMouseDown={() => setMenu(null)} />
       <div className="viewcube" ref={cubeHost} title="Click a face to look at it" />
       <div className="view-tools">
-        <button title="Zoom to fit (F)" onClick={() => viewer.current?.fit()}>
+        <button title={withKey('Zoom to fit', 'view.fit')} onClick={() => viewer.current?.fit()}>
           {icons.fit}
         </button>
-        <button title="Isometric (7)" onClick={() => viewer.current?.setView('iso')}>
+        <button title={withKey('Isometric', 'view.iso')} onClick={() => viewer.current?.setView('iso')}>
           {icons.home}
         </button>
         <button
@@ -151,7 +143,7 @@ export function Viewport({ onReady, scope }: Props) {
         <span><b>Middle or Ctrl+right drag</b> pan</span>
         <span><b>Wheel</b> zoom</span>
         <span><b>Click</b> select</span>
-        <span><b>F</b> fit</span>
+        <span>{keyFor('view.fit') && <><b>{keyFor('view.fit')}</b> fit</>}</span>
       </div>
     </div>
   );

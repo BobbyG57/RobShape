@@ -10,6 +10,7 @@ import * as THREE from 'three';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { withKey } from '../commands/shortcuts';
 import type { DistanceDim, PtRef, SketchConstraint, SketchEntity, Vec2 } from '../model/document';
 import type { Viewer } from '../viewer/Viewer';
 import { COLORS as VIEW_COLORS } from '../viewer/Viewer';
@@ -412,7 +413,7 @@ export class Sketcher {
 
   offsetSelected(anchor?: { clientX: number; clientY: number }) {
     const ids = this.selectedEnts().filter((e) => e.t === 'line' || e.t === 'arc' || e.t === 'circle').map((e) => e.id);
-    if (!ids.length) { this.cb.onHint('Select the lines, arcs or circles to offset first, then press Offset (O).'); return; }
+    if (!ids.length) { this.cb.onHint('Select the lines, arcs or circles to offset first, then press ' + withKey('Offset', 'tool.offset') + '.'); return; }
     this.openForm(anchor, 'Offset', [['d', 'Distance', niceDefault(5), true]], (v) => {
       const r = ops.offset(this.ents, ids, v.d);
       this.ents.push(...r.ents);
@@ -562,6 +563,7 @@ export class Sketcher {
   }
 
   // ---------- input ----------
+  /** Esc, Del and polygon sides; the tools' own keys go through src/commands/shortcuts.ts. */
   private onKey = (e: KeyboardEvent) => {
     const t = e.target as HTMLElement;
     if (t.closest('input, select, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -572,22 +574,7 @@ export class Sketcher {
       else if (this.drawState) { this.drawState = null; this.preview = null; this.previewPoly = null; this.inference = null; this.live.hidden = true; this.inferEl.hidden = true; this.hint(); this.render(); }
       else if (this.tool !== 'select') this.setTool('select');
       else { this.selected.clear(); this.selPts.clear(); this.render(); this.status(); }
-    } else if (k === 'm' && e.shiftKey) this.constrain('midpoint');
-    else if (k === 'l') this.setTool('line');
-    else if (k === 'a') this.setTool('arc');
-    else if (k === 'm') this.setTool('trim');
-    else if (k === 'u') this.setTool('use');
-    else if (k === 'o') this.offsetSelected();
-    else if (k === 'i') this.constrain('coincident');
-    else if (k === 'e') this.constrain('equal');
-    else if (k === 't') this.constrain('tangent');
-    else if ((k === '[' || k === ']') && this.tool === 'polygon') { this.sides = Math.max(3, Math.min(24, this.sides + (k === ']' ? 1 : -1))); this.hint(); this.status(); }
-    else if (k === 'g' || k === 'r') this.setTool('rect');
-    else if (k === 'c') this.setTool('circle');
-    else if (k === 'd') this.setTool('dim');
-    else if (k === 'q') this.toggleConstruction();
-    else if (k === 'h') this.constrain('h');
-    else if (k === 'v') this.constrain('v');
+    } else if ((k === '[' || k === ']') && this.tool === 'polygon') { this.sides = Math.max(3, Math.min(24, this.sides + (k === ']' ? 1 : -1))); this.hint(); this.status(); }
     else if (k === 'delete' || k === 'backspace') this.deleteSelected();
     else return;
     e.preventDefault();
@@ -1393,9 +1380,10 @@ export class Sketcher {
       const b = document.createElement('button');
       b.className = 'sk-dim' + (this.conflict.items.includes(c.id) ? ' bad' : '');
       b.textContent = dimText(c.v);
+      if (c.expr) b.classList.add('linked');
       if (c === this.dimPlace) b.style.pointerEvents = 'none';
       else {
-        b.title = 'Drag to place, click to edit';
+        b.title = (c.expr ? `= ${c.expr}\n` : '') + 'Drag to place, click to edit';
         b.addEventListener('pointerdown', (ev) => this.startDistanceDrag(c, ev));
       }
       this.layer.appendChild(b);
@@ -1685,6 +1673,8 @@ export class Sketcher {
     if (dir === c.dir) return;
     if (dir) c.dir = dir;
     else delete c.dir;
+    // now a different distance, taken as it already is, so its formula no longer applies
+    delete c.expr;
     Object.assign(c, measureDistance(this.ents, c));
   }
 
@@ -1742,9 +1732,11 @@ export class Sketcher {
   }
 
   private openDistanceEditor(c: DistanceDim, ev: { clientX: number; clientY: number }) {
-    this.openForm(ev, c.dir === 'h' ? 'Horizontal distance' : c.dir === 'v' ? 'Vertical distance' : 'Distance', [['v', 'Distance', c.v, true]], (v) => {
+    this.openForm(ev, c.dir === 'h' ? 'Horizontal distance' : c.dir === 'v' ? 'Vertical distance' : 'Distance', [['v', 'Distance', c.v, true, c.expr]], (v, exprs) => {
       if (!(v.v > 0)) { this.cb.onHint('A distance must be more than zero.'); return; }
       c.v = v.v;
+      if (exprs.v) c.expr = exprs.v;
+      else delete c.expr;
       solve(this.ents, this.cons);
       this.changed(true);
     }, undefined, () => {

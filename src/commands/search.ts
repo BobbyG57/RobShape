@@ -12,6 +12,7 @@ export interface SearchAction {
   id: string;
   title: string;
   icon?: ReactNode;
+  /** a fixed key (Ctrl+Z); keys people can change come from shortcuts.ts by id */
   shortcut?: string;
   /** other words people use for it ("bevel" for chamfer) */
   aliases?: string[];

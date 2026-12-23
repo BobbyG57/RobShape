@@ -2,12 +2,14 @@ import { useState } from 'react';
 import { formatLength, parseInput, showLength, useUnits, useVarScope, type ParsedInput } from '../model/units';
 import { createPortal } from 'react-dom';
 import { icons, type IconName } from '../components/icons';
+import { useShortcuts, keyFor } from '../commands/shortcuts';
 import { TOOL_ALIASES, useSearchActions } from '../commands/search';
 
 export interface ToolDef {
   id: string;
   label: string;
   icon: IconName;
+  /** a fixed key (Esc, Enter); the others come from src/commands/shortcuts.ts by id */
   shortcut?: string;
   /** Not built yet: shown so the toolbar matches the planned tool set, but disabled. */
   soon?: boolean;
@@ -25,6 +27,8 @@ export interface ToolDef {
 /** Editor toolbar, rendered into the shared toolbar row by whichever tab is active. */
 /** compact: icons only (except primary buttons), for long toolbars such as the sketch tools. */
 export function Toolbar({ groups, target, compact }: { groups: ToolDef[][]; target: HTMLElement | null; compact?: boolean }) {
+  useShortcuts(); // tooltips follow changed keys
+  const keyOf = (t: ToolDef) => t.shortcut ?? keyFor('tool.' + t.id);
   // every tool on the toolbar can also be run from the command search
   useSearchActions(
     'tools',
@@ -32,7 +36,7 @@ export function Toolbar({ groups, target, compact }: { groups: ToolDef[][]; targ
       id: 'tool.' + t.id,
       title: t.label,
       icon: icons[t.icon],
-      shortcut: t.shortcut,
+      shortcut: keyOf(t),
       aliases: t.aliases ?? TOOL_ALIASES[t.id],
       disabled: t.disabled ? (t.why ?? 'Not available right now') : undefined,
       run: t.onClick!,
@@ -47,7 +51,7 @@ export function Toolbar({ groups, target, compact }: { groups: ToolDef[][]; targ
             <button
               key={t.id}
               className={'tool-btn' + (t.active ? ' active' : '') + (t.soon ? ' soon' : '') + (t.primary ? ' primary' : '')}
-              title={t.soon ? `${t.label}: coming soon` : t.shortcut ? `${t.label} (${t.shortcut})` : t.label}
+              title={t.soon ? `${t.label}: coming soon` : keyOf(t) ? `${t.label} (${keyOf(t)})` : t.label}
               aria-pressed={t.active || undefined}
               disabled={t.soon || t.disabled}
               onClick={t.onClick}

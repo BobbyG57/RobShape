@@ -110,15 +110,21 @@ Press **S** (or Ctrl+K, also while typing in a field) and type a few letters of 
 
 Whatever is on screen publishes its actions with `useSearchActions` (`src/commands/search.ts`); the shared `Toolbar` does it for every tool button, so a new tool shows up by itself. Other words for a tool go in its command's `aliases`, or in `TOOL_ALIASES` for sketch and assembly tools.
 
+## Keyboard shortcuts
+
+Press **?** (or open the document menu) to see every shortcut and change any of them: click a key, press the one you want. If something else has that key where the tool works, RobShape asks before moving it. The same key can do different things in a sketch, a Part Studio and an assembly. Esc, Enter, Del and the Ctrl keys stay as they are. Changes are kept in the browser, not in the document, so each computer has its own.
+
+`src/commands/shortcuts.ts` lists them. Each names an action the screen publishes for the command search, so a new tool gets a key by adding one line there.
+
 ## Variables and formulas
 
-The **(x)** button on the toolbar opens the document's variables: named lengths, or plain numbers for counts and angles, which can be formulas themselves. Type `#name` in any Part Studio feature field or sketch dimension, for example `#width / 2 + 3 mm`; suggestions appear after the `#`. Change a variable and every tab's sketches and features follow, as one undo step. Dimensions that follow a variable are blue. Renaming updates the formulas; deleting a variable leaves the sizes as they are. Formulas know `+ - * /`, brackets, units, `pi`, `min`, `max`, `abs`, `sqrt`, `round`, `floor`, `ceil`, `sin`, `cos` and `tan` (degrees). Mates and mate connectors don't follow variables yet.
+The **(x)** button on the toolbar opens the document's variables: named lengths, or plain numbers for counts and angles, which can be formulas themselves. Type `#name` in any feature field, sketch dimension or mate field, for example `#width / 2 + 3 mm`; suggestions appear after the `#`. Change a variable and every tab's sketches and features follow, as one undo step. Dimensions that follow a variable are blue. Renaming updates the formulas; deleting a variable leaves the sizes as they are. Formulas know `+ - * /`, brackets, units, `pi`, `min`, `max`, `abs`, `sqrt`, `round`, `floor`, `ceil`, `sin`, `cos` and `tan` (degrees). The numbers of mates and mate connectors follow variables too; a part whose mate follows one can't be dragged along it.
 
 The number is always stored next to its formula, so the kernel and exports never see a formula. `src/model/units.ts` reads formulas, `src/model/variables.ts` keeps numbers up to date (`refreshVariables`, run on every change and after every command). A new number field gets this by passing `linkable` and `expr` to `LengthField` or `NumberField`. `npm run test:variables` checks it.
 
 ## Commands (for scripts and Claude)
 
-Every modeling tool is a named command in `src/commands/commands.ts` (`part.extrude`, `part.fillet`, `asm.mate`, `tab.rename`, ...) with typed inputs, aliases (bevel finds Chamfer) and its keyboard shortcut. The toolbar labels, icons and Shift+letter keys come from this list, and the same commands run three ways:
+Every modeling tool is a named command in `src/commands/commands.ts` (`part.extrude`, `part.fillet`, `asm.mate`, `tab.rename`, ...) with typed inputs, aliases (bevel finds Chamfer) and its usual keyboard shortcut. The toolbar labels, icons and Shift+letter keys come from this list, and the same commands run three ways:
 
 - In the app: open the browser console and use `robshape.help()`, `robshape.search('bevel')`, `robshape.run('part.extrude', {depth: '1 in'})`. Each run is one undo step.
 - Headless, on a `.robshape` file, with the real geometry kernel:

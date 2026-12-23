@@ -74,7 +74,9 @@ An older export, a plain uncompressed JSON document with no wrapper (`.robshape.
 A number that follows a variable is stored as usual, with its formula beside it:
 
 - Features and sketch entities: `exprs`, by field name, such as `"depth": 45, "exprs": {"depth": "#half + 5 mm"}`. On entities the fields are `d`, `dd` and `dr`.
-- Angle constraints: `expr`.
+- Angle and distance dimensions (constraints): `expr`.
+- Mates: `exprs`, with the names `value`, `min`, `max`, `u`, `v`, and `x`, `y`, `z`, `angle` for the offset. A slider's `value`, `min` and `max` are lengths; a revolute or planar mate's are degrees.
+- Mate connectors: `exprs`, with `x`, `y`, `z` (the `offset`) and `angle`.
 
 The stored number is always the formula's current result, so a reader that only needs geometry can ignore `variables`, `exprs` and `expr`. To change a size that has a formula, change the variable, or change the number and remove its formula; otherwise RobShape works the number out again from the formula at the next change. In formulas, bare numbers next to lengths carry a unit (`#half + 5 mm`), one without is mm.
 
@@ -146,10 +148,10 @@ A reference without `s` (older files) is used by its number and gets a signature
 ```
 
 - **Instance**: `{id, name, source, fixed, T, hidden?}`. `source` is `{kind: "studio", tab, part}` for a part from a Part Studio, or `{kind: "import", file, part}` for an imported part. `T` is its placement.
-- **Mate**: `{id, name, type, a, b, flip, rot90, value, min?, max?, u?, v?, offset?, suppressed?}`. `type` is `fastened`, `revolute`, `slider` or `planar`. `a` and `b` are `{inst, conn, s?}`: an instance id, a connector id and a connector signature (below). `value` is the angle (revolute, planar) or distance (slider), and `offset` is `{x, y, z, angle}` in the first connector's frame.
+- **Mate**: `{id, name, type, a, b, flip, rot90, value, min?, max?, u?, v?, offset?, exprs?, suppressed?}`. `type` is `fastened`, `revolute`, `slider` or `planar`. `a` and `b` are `{inst, conn, s?}`: an instance id, a connector id and a connector signature (below). `value` is the angle (revolute, planar) or distance (slider), and `offset` is `{x, y, z, angle}` in the first connector's frame.
 - **Connector ids**: implicit connectors that every part has are `origin` and `f<face>` (face centre), `f<face>e<edge>` (circle centre), `f<face>m<edge>` (edge midpoint) and `f<face>p<edge>s` or `...e` (corner). These use face and edge numbers, so on parts from a Part Studio a reference also carries a signature `s`. `mc:<id>` points at an explicit Mate connector.
 - **Connector signature** `s`: what the connector looked like, so it is found again after the part is edited. `k` is the kind (`c` face centre or cylinder axis, `e` circle centre, `m` edge midpoint, `p` corner, `x` circle centre without a face), `p` its position in mm, `m` the same as a fraction of the part's bounding box, `z` its Z direction, `r` the circle radius, `f` the signature of its face (as above) and `o` the positions of the nearest other connectors of that kind. A reference without `s` (older files) is used by its id and gets a signature when the document opens. Connectors on imported STEP parts (`source.kind: "import"`) never change and have none.
-- **Mate connector**: `{id, name, inst, base, s?, offset: [x, y, z], angle, flip, rot90, suppressed?, frame?, anchor?}`. It is the implicit connector `base` moved and turned, or a fixed `frame: {origin, z, x}` in part coordinates (mates imported from Onshape). `anchor: {conn, s}` is the part's own connector the frame sits on: when the part is edited, the frame moves with it.
+- **Mate connector**: `{id, name, inst, base, s?, offset: [x, y, z], angle, exprs?, flip, rot90, suppressed?, frame?, anchor?}`. It is the implicit connector `base` moved and turned, or a fixed `frame: {origin, z, x}` in part coordinates (mates imported from Onshape). `anchor: {conn, s}` is the part's own connector the frame sits on: when the part is edited, the frame moves with it.
 - **Group**: `{id, name, members, rel, suppressed?}`. Members keep their placement relative to `members[0]`. `rel` maps each member id to its transform relative to that first member.
 
 ## Changing a file outside RobShape

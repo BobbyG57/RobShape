@@ -93,7 +93,7 @@ export type SketchConstraint =
  * line e, or parallel lines e and f. v in mm. s keeps the side: the sign of b - a, or which side of line e.
  * at: text position relative to the middle of the span.
  */
-export interface DistanceDim { id: string; t: 'distance'; a?: PtRef; b?: PtRef; e?: string; f?: string; dir?: 'h' | 'v'; v: number; s: 1 | -1; at?: Vec2 }
+export interface DistanceDim { id: string; t: 'distance'; a?: PtRef; b?: PtRef; e?: string; f?: string; dir?: 'h' | 'v'; v: number; s: 1 | -1; at?: Vec2; expr?: string }
 
 interface FeatureBase {
   id: string;
@@ -327,6 +327,8 @@ export interface MateConnector {
   s?: ConnSig;
   offset: [number, number, number];
   angle: number;
+  /** formulas behind the offset (x, y, z) and angle */
+  exprs?: Exprs;
   flip: boolean;
   rot90: number;
   suppressed?: boolean;
@@ -352,6 +354,8 @@ export interface Mate {
   v?: number;
   /** Onshape-style mate offset, applied in the first connector's frame: x, y, z (mm) and angle (deg) */
   offset?: { x: number; y: number; z: number; angle: number };
+  /** formulas behind value, min, max, u, v and the offset's x, y, z, angle */
+  exprs?: Exprs;
   suppressed?: boolean;
 }
 

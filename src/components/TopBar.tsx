@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { icons } from './icons';
+import { keyFor } from '../commands/shortcuts';
 import { BackupChip } from './BackupChip';
 import { useOnlineStatus } from '../cloud/sync';
 import { OnlineChip } from '../cloud/ui';
@@ -19,11 +20,12 @@ interface Props {
   onDownload: () => void;
   onImport: () => void;
   onOnshape: () => void;
+  onShortcuts: () => void;
   /** the version chip ("Main") and its menu */
   versions: ReactNode;
 }
 
-export function TopBar({ docName, onRename, units, onUnits, kernel, onHome, onNew, onOpen, onDownload, onImport, onOnshape, versions }: Props) {
+export function TopBar({ docName, onRename, units, onUnits, kernel, onHome, onNew, onOpen, onDownload, onImport, onOnshape, onShortcuts, versions }: Props) {
   const { email } = useOnlineStatus();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(docName);
@@ -70,6 +72,8 @@ export function TopBar({ docName, onRename, units, onUnits, kernel, onHome, onNe
               <hr />
               <button onClick={() => { setMenu(false); onImport(); }}>{icons.importStep} Import STEP or Onshape export…</button>
               <button onClick={() => { setMenu(false); onOnshape(); }}>{icons.onshape} Import from Onshape…</button>
+              <hr />
+              <button onClick={() => { setMenu(false); onShortcuts(); }}>{icons.keyboard} Keyboard shortcuts<span className="menu-key">{keyFor('doc.shortcuts')}</span></button>
             </div>
           )}
         </div>

@@ -20,7 +20,7 @@ import {
   type Assembly,
   type Feature,
   type FeatureType,
-  type MateType,
+  type Mate, type MateType,
   type PartStudio,
   type RsDocument,
   type SketchConstraint,
@@ -30,7 +30,7 @@ import {
   type Vec2,
 } from '../model/document';
 import { badVarName, getVarScope, MM_PER, parseInput, setVarScope, type LengthUnit, type VarScope } from '../model/units';
-import { deleteVariable, evaluateVariables, refreshVariables, renameVariable } from '../model/variables';
+import { clampMate, deleteVariable, evaluateVariables, mateFieldKind, refreshVariables, renameVariable } from '../model/variables';
 import { rectLines } from '../partstudio/solver';
 
 export type ParamType = 'string' | 'number' | 'length' | 'angle' | 'boolean' | 'enum' | 'json';
@@ -54,6 +54,7 @@ export interface Command {
   group: CommandGroup;
   /** other words people use for it ("bevel" for chamfer); the command search matches these too */
   aliases?: string[];
+  /** its key until the person picks another (src/commands/shortcuts.ts) */
   shortcut?: string;
   /** icon name in components/icons.tsx */
   icon?: string;
@@ -580,6 +581,28 @@ const findInstance = (asm: Assembly, ref: unknown) => {
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 const MATES: MateType[] = ['fastened', 'revolute', 'slider', 'planar'];
 
+const MATE_NUMBERS = '{"value": 20} (slider: distance; revolute and planar: degrees), min, max, u and v (planar), x, y, z and angle (offset)';
+/** The mate with some of its numbers changed, each a value or a formula. */
+function setMateNumbers(m: Mate, set: unknown, units: LengthUnit): Mate {
+  const out: Mate = { ...m };
+  const exprs = { ...m.exprs };
+  for (const [k, v] of Object.entries((set ?? {}) as Record<string, unknown>)) {
+    const moves = ['x', 'y', 'z', 'angle'].includes(k);
+    const free = k === 'value' ? m.type !== 'fastened' : k === 'min' || k === 'max' ? m.type === 'slider' || m.type === 'revolute' : (k === 'u' || k === 'v') && m.type === 'planar';
+    if (!moves && !free) fail(`A ${m.type} mate has no "${k}"`);
+    formulas = {};
+    const n = read(v, mateFieldKind(m.type, k), units, k, k);
+    delete exprs[k];
+    Object.assign(exprs, formulas);
+    if (moves) out.offset = { x: 0, y: 0, z: 0, angle: 0, ...out.offset, [k]: n };
+    else (out as unknown as Record<string, number>)[k] = n;
+  }
+  out.value = clampMate(out, out.value);
+  if (Object.keys(exprs).length) out.exprs = exprs;
+  else delete out.exprs;
+  return out;
+}
+
 const asmCommands: Command[] = [
   {
     id: 'asm.insert', title: 'Insert', group: 'assembly', icon: 'insert', shortcut: 'I', aliases: ['add part', 'place'],
@@ -615,7 +638,7 @@ const asmCommands: Command[] = [
     doc: 'Mates two instances at their connectors (connector ids as rs inspect lists them, e.g. "f3" for a face).',
     params: [asmParam, { name: 'type', type: 'enum', options: MATES, required: true, doc: 'fastened, revolute, slider or planar' },
       { name: 'a', type: 'json', required: true, doc: '{instance, connector}: this one moves' }, { name: 'b', type: 'json', required: true, doc: '{instance, connector}' },
-      { name: 'flip', type: 'boolean', doc: 'turn the first part over' }, { name: 'name', type: 'string', doc: 'mate name' }],
+      { name: 'flip', type: 'boolean', doc: 'turn the first part over' }, { name: 'set', type: 'json', doc: `numbers to set: ${MATE_NUMBERS}` }, { name: 'name', type: 'string', doc: 'mate name' }],
     run: (doc, a) => {
       const asm = findTab(doc, a.tab, 'assembly');
       const type = MATES.includes(a.type as MateType) ? (a.type as MateType) : fail(`type must be one of ${MATES.join(', ')}`);
@@ -624,8 +647,21 @@ const asmCommands: Command[] = [
         return { inst: findInstance(asm, o.instance ?? o.inst).id, conn: String(o.connector ?? o.conn ?? fail('Give a connector id')) };
       };
       const label = type[0].toUpperCase() + type.slice(1);
-      const mate = { id: uid('mate'), name: typeof a.name === 'string' && a.name ? a.name : nextName(label, asm.mates.map((m) => m.name)), type, a: ref(a.a), b: ref(a.b), flip: !!a.flip, rot90: 0, value: 0 };
-      return { doc: replaceTab(doc, { ...asm, mates: [...asm.mates, mate] }), created: { kind: 'mate', id: mate.id, name: mate.name } };
+      const mate: Mate = { id: uid('mate'), name: typeof a.name === 'string' && a.name ? a.name : nextName(label, asm.mates.map((m) => m.name)), type, a: ref(a.a), b: ref(a.b), flip: !!a.flip, rot90: 0, value: 0 };
+      const made = setMateNumbers(mate, a.set, doc.units ?? 'mm');
+      return { doc: replaceTab(doc, { ...asm, mates: [...asm.mates, made] }), created: { kind: 'mate', id: mate.id, name: mate.name } };
+    },
+  },
+  {
+    id: 'asm.editMate', title: 'Edit mate', group: 'assembly', icon: 'edit', aliases: ['move mate', 'mate value', 'mate offset'],
+    doc: 'Changes a mate\'s numbers. Lengths in mm, with a unit, or as a formula with variables ("#gap / 2").',
+    params: [asmParam, { name: 'mate', type: 'string', required: true, doc: 'mate name or id' }, { name: 'set', type: 'json', required: true, doc: MATE_NUMBERS }],
+    run: (doc, a) => {
+      const asm = findTab(doc, a.tab, 'assembly');
+      const r = String(a.mate);
+      const m = asm.mates.find((x) => x.id === r) ?? asm.mates.find((x) => norm(x.name) === norm(r)) ?? fail(`No mate "${r}" in ${asm.name}`);
+      const next = setMateNumbers(m, a.set, doc.units ?? 'mm');
+      return { doc: replaceTab(doc, { ...asm, mates: asm.mates.map((x) => (x === m ? next : x)) }) };
     },
   },
   {

@@ -1,4 +1,5 @@
 // Checks the command registry without the geometry kernel: npm run test:commands
+import { actionsFor, assign, clashes, keyPressed, keysOf, SHORTCUTS } from '../src/commands/shortcuts';
 import { COMMANDS, runCommand, searchCommands, CommandError } from '../src/commands/commands';
 import { findActions, type SearchAction } from '../src/commands/search';
 import { blankDocument } from '../src/model/library';
@@ -32,6 +33,23 @@ check('tools that can run come before greyed ones', found('cut') === 'trim ext',
 check('nothing typed: recent first, quiet ones left out', found('', ['trim']) === 'trim ext skf', found('', ['trim']));
 check('words match in any order', found('fillet sketch') === 'skf');
 check('no match finds nothing', found('zzz') === '');
+
+// keyboard shortcuts
+{
+  const press = (key: string, code = '', mod: { shiftKey?: boolean; ctrlKey?: boolean } = {}) => keyPressed({ key, code, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, ...mod });
+  check('keys are named', press('e', 'KeyE') === 'E' && press('E', 'KeyE', { shiftKey: true }) === 'Shift+E' && press('E', 'KeyE') === 'E' && press('!', 'Digit1', { shiftKey: true }) === 'Shift+1' && press('?', 'Slash', { shiftKey: true }) === '?' && press('7', 'Numpad7') === '7');
+  check('keys that mean something else are left alone', [press('Enter'), press('Escape'), press(' '), press('['), press('c', 'KeyC', { ctrlKey: true }), press('Shift')].every((k) => k === null));
+  check('no two actions share a key where both work', SHORTCUTS.every((s) => s.keys.every((k) => clashes(s.id, k, {}).length === 0)));
+  check('ids are unique', new Set(SHORTCUTS.map((s) => s.id)).size === SHORTCUTS.length);
+  check('the same key can differ by place', actionsFor('I', {}).join() === 'tool.coincident,tool.insert' && clashes('tool.insert', 'L', {}).length === 0);
+  const f = assign('tool.sketchFillet', 'F', {});
+  check('taking a key removes it from what had it', keysOf('tool.sketchFillet', f).join() === 'F' && keysOf('view.fit', f).length === 0);
+  check('giving it back restores both', JSON.stringify(assign('view.fit', null, assign('tool.sketchFillet', null, f))) === '{}');
+  const back = assign('view.fit', null, f);
+  check('a reset takes the usual key back', keysOf('view.fit', back).join() === 'F' && keysOf('tool.sketchFillet', back).length === 0);
+  check('a tool with two keys keeps the other', keysOf('tool.rect', assign('tool.tarc', 'R', {})).join() === 'G');
+  check('no key at all is possible', keysOf('tool.trim', assign('tool.trim', '', {})).length === 0);
+}
 
 let doc = blankDocument('Test');
 doc = runCommand(doc, 'part.sketch', { plane: 'Front', ents: [{ t: 'rect', p: [[0, 0], [2, 1]] }] }).doc;

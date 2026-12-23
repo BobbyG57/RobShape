@@ -15,6 +15,7 @@
 //
 // Framework-free; runs in the worker and in Node.
 import * as R from 'replicad';
+import { score } from './refMatch.js';
 
 const sub = (a, b) => a.map((v, i) => v - b[i]);
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -132,40 +133,16 @@ export function faceSig(shape, i) {
   return (c.fsig[i] = s);
 }
 
-const logRatio = (a, b) => (a > 1e-9 && b > 1e-9 ? Math.abs(Math.log(a / b)) : a === b ? 0 : 1);
-
-/** How far apart two signatures are: 0 = identical, Infinity = different kinds. */
-function score(s0, s, c) {
-  if (!s || s.k !== s0.k) return Infinity;
-  // where it sits: in mm (scaled by the part's size) and relative to the part's box. Growing the part
-  // moves its edges in mm but not relative to the box, and the other way round, so the closer of the
-  // two counts fully and the other by half: an edge that moved both ways scores worse.
-  const da = len(sub(s.p, s0.p)) / c.diag, dm = len(sub(s.m, s0.m));
-  let v = (Math.min(da, dm) + 0.5 * Math.max(da, dm)) * 2;
-  if (s0.d && s.d) v += (1 - Math.abs(dot(s.d, s0.d))) * 5;
-  if (s0.n && s.n) {
-    if (Array.isArray(s0.n[0])) {
-      // edge: the faces meeting there
-      const unmatched = s0.n.filter((a) => !s.n.some((b) => dot(a, b) > 0.99)).length;
-      v += unmatched * 0.5 + (s0.n.length !== s.n.length ? 0.25 : 0);
-    } else v += (1 - dot(s.n, s0.n)) * 2;
-  }
-  if (s0.r !== undefined && s.r !== undefined) v += logRatio(s.r, s0.r) * 0.5;
-  if (s0.l !== undefined && s.l !== undefined) v += logRatio(s.l, s0.l) * 0.1;
-  if (s0.a !== undefined && s.a !== undefined) v += logRatio(s.a, s0.a) * 0.1;
-  return v;
-}
-
 /** Find the face or edge a reference means on the shape as it is now: {i, s} or null when lost. */
 function match(shape, kind, i0, s0) {
   const sig = kind === 'e' ? edgeSig : faceSig;
   const c = info(shape);
   const count = kind === 'e' ? (c.edges ??= shape.edges).length : (c.faces ??= shape.faces).length;
   if (!s0) return i0 >= 0 && i0 < count ? { i: i0, s: sig(shape, i0) } : null; // legacy: adopt the index
-  if (i0 >= 0 && i0 < count && score(s0, sig(shape, i0), c) < SAME) return { i: i0, s: s0 };
+  if (i0 >= 0 && i0 < count && score(s0, sig(shape, i0), c.diag) < SAME) return { i: i0, s: s0 };
   let best = -1, bs = Infinity, second = Infinity;
   for (let k = 0; k < count; k++) {
-    const v = score(s0, sig(shape, k), c);
+    const v = score(s0, sig(shape, k), c.diag);
     if (v < bs) { second = bs; bs = v; best = k; } else if (v < second) second = v;
   }
   if (best < 0) return null;

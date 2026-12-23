@@ -11,12 +11,12 @@
 // "conflict" when the loop does not already close.
 import * as THREE from 'three';
 import type { Connector } from '../kernel/types';
-import type { Group, Instance, Mate, MateConnector } from '../model/document';
+import type { Group, Instance, Mate, MateConnector, MateRef } from '../model/document';
 
 const M4 = THREE.Matrix4;
 const ROT_X_180 = new M4().makeRotationX(Math.PI);
 
-export type ConnLookup = (instId: string, connId: string) => Connector | undefined;
+export type ConnLookup = (ref: MateRef) => Connector | undefined;
 
 export function connFrame(conn: Connector) {
   const z = new THREE.Vector3(...conn.z).normalize();
@@ -118,8 +118,8 @@ export function solve(instances: Instance[], mates: Mate[], groups: Group[], con
   }
   for (const m of mates) {
     if (m.suppressed) { status.set(m.id, 'suppressed'); continue; }
-    const ca = byId.has(m.a?.inst) ? conn(m.a.inst, m.a.conn) : undefined;
-    const cb = byId.has(m.b?.inst) ? conn(m.b.inst, m.b.conn) : undefined;
+    const ca = byId.has(m.a?.inst) ? conn(m.a) : undefined;
+    const cb = byId.has(m.b?.inst) ? conn(m.b) : undefined;
     if (!ca || !cb || m.a.inst === m.b.inst) { status.set(m.id, 'invalid'); continue; }
     status.set(m.id, 'ok');
     const L = connFrame(ca).multiply(mateRel(m)).multiply(connFrame(cb).invert());
@@ -170,11 +170,11 @@ export function solve(instances: Instance[], mates: Mate[], groups: Group[], con
  */
 export function dofFrame(m: Mate, childId: string, world: Map<string, THREE.Matrix4>, conn: ConnLookup) {
   if (m.b.inst === childId) {
-    const F = world.get(m.a.inst)!.clone().multiply(connFrame(conn(m.a.inst, m.a.conn)!));
+    const F = world.get(m.a.inst)!.clone().multiply(connFrame(conn(m.a)!));
     F.multiply(preMotion(m));
     return { F, sign: 1 };
   }
-  const F = world.get(m.b.inst)!.clone().multiply(connFrame(conn(m.b.inst, m.b.conn)!));
+  const F = world.get(m.b.inst)!.clone().multiply(connFrame(conn(m.b)!));
   if (!m.flip) F.multiply(ROT_X_180);
   if (m.type === 'planar') F.multiply(new M4().makeRotationZ((-(m.value || 0) * Math.PI) / 180));
   return { F, sign: -1 };

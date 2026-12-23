@@ -1017,8 +1017,17 @@ export function meshBodies(bodies) {
   return bodies.map((b) => {
     const m = meshShape(b.shape, b.id, b.name);
     if (b.color) m.color = b.color;
+    m.box = meshBox(m.vertices);
     return m;
   });
+}
+
+/** A part's box from its mesh: corner, size (never 0) and diagonal, as mate signatures use it (assembly/mateRefs.ts). */
+function meshBox(v) {
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < v.length; i++) { const k = i % 3; if (v[i] < lo[k]) lo[k] = v[i]; if (v[i] > hi[k]) hi[k] = v[i]; }
+  const size = hi.map((h, k) => h - lo[k]), diag = Math.hypot(...size) || 1;
+  return { lo, size: size.map((s) => Math.max(s, diag * 0.01)), diag };
 }
 
 /** Helixes and other curves: one Float32 line list each. */
@@ -1121,7 +1130,7 @@ function connectorsOf(shape) {
         const c = f.center, n = f.normalAt(c);
         const z = [n.x, n.y, n.z];
         push({ id: 'f' + i, name: `Face ${i} centre`, origin: [c.x, c.y, c.z], z });
-        for (const cc of circles) push({ id: `f${i}e${cc.j}`, name: `Face ${i}: circle centre Ø${(cc.r * 2).toFixed(2)}`, origin: cc.c, z, edge: cc.j });
+        for (const cc of circles) push({ id: `f${i}e${cc.j}`, name: `Face ${i}: circle centre Ø${(cc.r * 2).toFixed(2)}`, origin: cc.c, z, edge: cc.j, r: cc.r });
         if (!points) return;
         for (const { e, j } of fEdges) {
           if (e.geomType !== 'LINE') continue;
@@ -1140,11 +1149,11 @@ function connectorsOf(shape) {
         const lo = circles[ts.indexOf(Math.min(...ts))], hi = circles[ts.indexOf(Math.max(...ts))];
         const mid = lo.c.map((v, k) => (v + hi.c[k]) / 2);
         const dia = (circles[0].r * 2).toFixed(2);
-        push({ id: 'f' + i, name: `Cylinder Ø${dia}: axis centre`, origin: mid, z: n });
+        push({ id: 'f' + i, name: `Cylinder Ø${dia}: axis centre`, origin: mid, z: n, r: circles[0].r });
         // end centres point out of the cylinder (like the face of a hole's rim), so face-to-face mates need no flip
         for (const cc of circles) {
           const out = sub(cc.c, mid), len = Math.hypot(...out);
-          push({ id: `f${i}e${cc.j}`, name: `Cylinder Ø${dia}: end centre`, origin: cc.c, z: len > 1e-6 ? norm(out) : n, edge: cc.j });
+          push({ id: `f${i}e${cc.j}`, name: `Cylinder Ø${dia}: end centre`, origin: cc.c, z: len > 1e-6 ? norm(out) : n, edge: cc.j, r: cc.r });
         }
       }
     });
@@ -1158,7 +1167,7 @@ function connectorsOf(shape) {
       const k = cc.c.map((v) => v.toFixed(3)).join();
       if (seen.has(k)) return;
       seen.add(k);
-      out.push({ id: 'e' + j, name: `Circle centre Ø${(cc.r * 2).toFixed(2)}`, origin: cc.c, z: cc.n, x: perp(cc.n), edge: j, legacy: true });
+      out.push({ id: 'e' + j, name: `Circle centre Ø${(cc.r * 2).toFixed(2)}`, origin: cc.c, z: cc.n, x: perp(cc.n), edge: j, r: cc.r, legacy: true });
     });
   } catch { /* connectors are best effort */ }
   return out;

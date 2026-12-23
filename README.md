@@ -77,6 +77,7 @@ npm install
 npm run dev           # local dev server
 npm run build         # type check + production build to dist/
 npm run test:refs     # stable face/edge references: fillets, chamfers and sketches on faces follow upstream changes, lost picks report Missing item
+npm run test:mates    # mates stay on their faces, holes and corners when parts are edited, lost ones report Missing item
 npm run test:kernel   # kernel smoke test in Node (rebuild, shell, boolean, sweep, helix, draft, split, move face, STEP round trip)
 node scripts/phase0.mjs part.step out/   # real-part bench: import, fillet, boolean, shell, hole, move face, STEP export (check out/*.step in FreeCAD)
 ```
@@ -94,6 +95,8 @@ Versions: click **Main** next to the document name to create a named version (a 
 ## Face and edge references
 
 Features point at faces and edges as `{b: part, f|e: index, s: signature}`. OpenCascade renumbers faces and edges on every rebuild, so before each feature replays `src/kernel/refs.js` checks each reference's signature (kind, position in mm and within the part's box, direction or normal, neighbouring face normals, size) against the current part and re-finds it when the number moved. A reference with no clear match fails the feature with "Missing item" instead of using the wrong edge. Re-found references come back in `status[id].fixed` and the Part Studio editor writes them into the document (`applyRefFixes` in `src/partstudio/linked.ts`). Older references without a signature keep their index and are signed on their first rebuild.
+
+Mates work the same way. Each mate connector picked on a Part Studio part carries a signature (position, direction, radius, its face, and where its neighbours are), and `src/assembly/mateRefs.ts` finds it again on the part as it is now. A mate whose face, hole or corner is gone shows "Missing item" and keeps its old reference, so undoing the edit brings it back. `App.tsx` writes new ids and signatures into the document after each rebuild, without an undo step, but only when every feature of the part is built (nothing suppressed, rolled back or failed). Mates imported from Onshape sit at fixed frames: a frame that lies on one of the part's own connectors is tied to it (`anchor`) and moves with it. `npm run test:mates` checks it.
 
 ## When a fillet, chamfer or shell fails
 
@@ -144,7 +147,7 @@ npm run rs -- step bracket.robshape bracket.step
 | `src/kernel/` | `kernel.js` (feature replay, meshing, mate connectors, STEP import; framework-free, also runs in Node), `worker.js`, `client.ts` (one shared worker, cached rebuilds). |
 | `src/viewer/` | Shared three.js `Viewer` (Onshape mouse mapping, view cube, picking hooks via `viewer.interaction`, `overlay` group), `meshObject.ts`. |
 | `src/partstudio/` | `PartStudioEditor.tsx` (toolbars, feature dialogs, picking), `sketcher.ts` (sketch mode UI), `solver.ts` (constraint solver + DOF), `sketchOps.ts` (trim, fillet, offset, mirror, pattern, project), `FeatureList.tsx`. |
-| `src/assembly/` | `AssemblyEditor.tsx` (insert, import, mate dialog, drag, fix, group), `solver.ts` (mate graph solve, UI-free). |
+| `src/assembly/` | `AssemblyEditor.tsx` (insert, import, mate dialog, drag, fix, group), `solver.ts` (mate graph solve, UI-free), `mateRefs.ts` (finds each mate's connector again after its part is edited). |
 | `src/ui/` | Shared toolbar, dialog frame and list pieces. |
 | `src/onshape/` | `exporter.js` (the bookmarklet that runs in Onshape), `importBundle.ts` (export file or STEP -> tabs, mates), import dialogs. |
 | `src/kernel/stepStructure.js` | STEP product tree, names, colours and placements read from the file's text (no OpenCascade). |

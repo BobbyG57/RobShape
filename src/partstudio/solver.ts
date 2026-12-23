@@ -361,7 +361,7 @@ export function findConflicts(ents: SketchEntity[], cons: SketchConstraint[]): C
 export function withoutItem(ents: SketchEntity[], cons: SketchConstraint[], id: string) {
   if (!id.startsWith('dim:')) return { ents, cons: cons.filter((c) => c.id !== id) };
   const e = ents.find((x) => x.id === id.slice(4));
-  if (e) for (const k of ['d', 'dd', 'dr', 'dMode', 'dAt'] as const) delete e[k];
+  if (e) for (const k of ['d', 'dd', 'dr', 'dMode', 'dAt', 'exprs'] as const) delete e[k];
   return { ents, cons };
 }
 

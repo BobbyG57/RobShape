@@ -6,6 +6,13 @@
   "name": "robshape",
   "main": "src/worker.ts",
   "compatibility_date": "2026-12-01",
+  // The only way in. The sign-in (Cloudflare Access) guards this address, so the free workers.dev
+  // address and per-version preview addresses stay off: they would show the app without signing in.
+  "routes": [{ "pattern": "robshape.app", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  // `wrangler dev` otherwise pretends to be robshape.app, and the stand-in sign-in (auth.ts) only works on localhost
+  "dev": { "host": "localhost" },
   "assets": {
     "directory": "../dist",
     "run_worker_first": ["/api/*"]

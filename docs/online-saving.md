@@ -31,22 +31,22 @@ Stay on Workers **Free**. The paid plan does bill for use past its allowances.
 ## Turning it on
 
 1. **Back up first.** On each computer with documents, open RobShape where you use it now, click the backup chip, choose a folder if there isn't one, then **Back up all documents now**. Documents in the trash are not included.
-2. Make a Cloudflare account (Workers Free plan).
-3. Put it online:
+2. In the Cloudflare account that holds robshape.app (Workers Free plan), set up Zero Trust with the **Free** plan and note the team domain (`https://<team>.cloudflareaccess.com`).
+3. **Protect the address before anything is on it.** Zero Trust > Access controls > Applications > add a self-hosted application for `robshape.app`, whole site (no path), and allow only the email addresses that should get in. Copy its Audience (AUD) tag.
+4. Put it online:
    ```bash
    cd server
    npm install
    npx wrangler login
-   npm run deploy        # prints the address, https://robshape.<your subdomain>.workers.dev
+   npm run deploy        # https://robshape.app
    ```
-   Until the next steps are done the server refuses everyone.
-4. In the Cloudflare dashboard, set up Zero Trust with the **Free** plan and note the team domain (`https://<team>.cloudflareaccess.com`).
-5. Workers & Pages > robshape > **Access** > protect this Worker, for all traffic, and allow only the email addresses that should get in. Copy the application's Audience (AUD) tag.
-6. Tell the server which sign-in to trust. These are kept by Cloudflare, not in this public repository:
+   The address is set in `server/wrangler.jsonc`. The free `workers.dev` and preview addresses are turned off there, because the sign-in would not cover them.
+5. Tell the server which sign-in to trust. These are kept by Cloudflare, not in this public repository. Until they are set the server refuses every request for documents:
    ```bash
    npx wrangler secret put TEAM_DOMAIN    # https://<team>.cloudflareaccess.com
    npx wrangler secret put POLICY_AUD     # the AUD tag
    ```
+6. Check the lock: in a private window, `https://robshape.app` must show the Cloudflare sign-in page, not RobShape.
 7. Open the address and sign in. On each computer: **Create > Bring in a backup folder** and pick the folder from step 1. Folders, versions and imported parts come along. Running it twice does not make duplicates.
 
 Later updates are `npm run deploy` again. A browser keeps each web address's documents apart, which is why documents made at `localhost` come over through the backup folder. If online saving is switched on at an address that already has documents, the documents page offers **Move online** instead.

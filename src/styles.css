@@ -374,3 +374,48 @@ input, select { font: inherit; color: inherit; }
 .version-actions { display: flex; align-items: center; gap: 2px; opacity: 0; }
 .version:hover .version-actions, .version:focus-within .version-actions { opacity: 1; }
 .version-actions .tool-btn.icon-only { width: 26px; height: 26px; padding: 0; display: grid; place-items: center; }
+
+/* ---------- command search (S or Ctrl+K) ---------- */
+kbd { font-family: inherit; }
+.toolbar > .tool-slot { flex: 1; min-width: 0; overflow-x: auto; }
+.toolbar > .tool-btn { flex: none; }
+@media (max-width: 1500px) { .search-btn > span { display: none; } }
+.search-btn { margin-left: 4px; border: 1px solid var(--rs-border); height: 28px; color: var(--rs-text-muted); flex: none; }
+.search-btn kbd, .cmd-box kbd { font-size: 11px; line-height: 16px; color: var(--rs-text-muted); border: 1px solid var(--rs-border); border-radius: 3px; padding: 0 5px; background: var(--rs-gray-50); white-space: nowrap; }
+.cmd-scrim { position: fixed; inset: 0; z-index: 60; }
+.cmd-box { position: absolute; top: 96px; left: 50%; transform: translateX(-50%); width: min(480px, calc(100vw - 32px)); background: var(--rs-surface); border: 1px solid var(--rs-border); border-top: 3px solid var(--rs-primary); border-radius: 6px; box-shadow: 0 12px 40px rgba(15, 30, 60, .25); overflow: hidden; }
+.cmd-input { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--rs-border); color: var(--rs-text-muted); }
+.cmd-input input { flex: 1; min-width: 0; border: 0; outline: none; font-size: 15px; color: var(--rs-text); background: none; }
+.cmd-list { max-height: min(380px, calc(100vh - 190px)); overflow-y: auto; padding: 4px 0; }
+.cmd-list button { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 12px; text-align: left; }
+.cmd-list button.on { background: var(--rs-blue-50); box-shadow: inset 3px 0 0 var(--rs-primary); }
+.cmd-list button.off { cursor: default; }
+.cmd-list button.off .cmd-icon, .cmd-list button.off .cmd-title { opacity: .45; }
+.cmd-icon { display: inline-flex; justify-content: center; width: 20px; color: var(--rs-gray-700); }
+.cmd-title { white-space: nowrap; }
+.cmd-note { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--rs-text-muted); font-size: 12px; }
+.cmd-empty { padding: 10px 14px; color: var(--rs-text-muted); }
+
+/* ---------- variables ---------- */
+.fd-number .fd-result { color: var(--rs-blue-700); white-space: nowrap; }
+.fd-field.bad input[type=text] { border-color: var(--rs-danger); }
+.fd-error, .var-error, .sk-error { color: var(--rs-danger); font-size: 11px; line-height: 1.35; }
+.sk-dim.linked { color: var(--rs-blue-700); }
+.var-suggest { position: fixed; z-index: 70; min-width: 160px; background: var(--rs-surface); border: 1px solid var(--rs-border); border-radius: var(--rs-radius); box-shadow: var(--rs-shadow); padding: 3px 0; font-size: 12px; }
+.var-suggest button { display: flex; justify-content: space-between; gap: 16px; width: 100%; padding: 5px 10px; }
+.var-suggest button.on { background: var(--rs-blue-50); color: var(--rs-blue-700); }
+.var-suggest em { font-style: normal; color: var(--rs-text-muted); }
+.var-panel { position: absolute; left: 10px; top: 52px; z-index: 6; width: 288px; max-height: calc(100% - 100px); display: flex; flex-direction: column; gap: 6px; background: var(--rs-surface); border: 1px solid var(--rs-border); border-top: 3px solid var(--rs-primary); border-radius: var(--rs-radius); box-shadow: var(--rs-shadow); padding: 8px 10px; font-size: 12px; }
+.var-panel header { display: flex; align-items: center; gap: 6px; color: var(--rs-primary); }
+.var-panel header b { flex: 1; color: var(--rs-text); font-size: 13px; }
+.var-panel footer { color: var(--rs-text-muted); font-size: 11px; line-height: 1.4; }
+.var-rows { overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.var-row { display: flex; align-items: center; gap: 5px; }
+.var-row input { min-width: 0; height: 26px; border: 1px solid var(--rs-border); border-radius: 3px; padding: 0 6px; }
+.var-row input:focus { border-color: var(--rs-primary); outline: none; }
+.var-name { flex: 2; }
+.var-value { flex: 3; }
+.var-del { display: inline-flex; padding: 3px; border-radius: 3px; color: var(--rs-text-muted); }
+.var-del:hover { background: var(--rs-blue-100); color: var(--rs-blue-700); }
+.var-note { color: var(--rs-text-muted); font-size: 11px; padding: 2px 0 0 1px; }
+.var-note select { font-size: 11px; border: 1px solid var(--rs-border); border-radius: 3px; background: white; }

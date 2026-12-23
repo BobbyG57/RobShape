@@ -1,6 +1,8 @@
-import { formatLength, parseLength, parseNumber, useUnits } from '../model/units';
+import { useState } from 'react';
+import { formatLength, parseInput, showLength, useUnits, useVarScope, type ParsedInput } from '../model/units';
 import { createPortal } from 'react-dom';
 import { icons, type IconName } from '../components/icons';
+import { TOOL_ALIASES, useSearchActions } from '../commands/search';
 
 export interface ToolDef {
   id: string;
@@ -11,6 +13,10 @@ export interface ToolDef {
   soon?: boolean;
   disabled?: boolean;
   active?: boolean;
+  /** other words the command search finds it by; TOOL_ALIASES has the ones for tools that are not commands */
+  aliases?: string[];
+  /** why it is disabled, for the command search */
+  why?: string;
   /** Primary-coloured button with its label always shown (e.g. Finish sketch). */
   primary?: boolean;
   onClick?: () => void;
@@ -19,6 +25,19 @@ export interface ToolDef {
 /** Editor toolbar, rendered into the shared toolbar row by whichever tab is active. */
 /** compact: icons only (except primary buttons), for long toolbars such as the sketch tools. */
 export function Toolbar({ groups, target, compact }: { groups: ToolDef[][]; target: HTMLElement | null; compact?: boolean }) {
+  // every tool on the toolbar can also be run from the command search
+  useSearchActions(
+    'tools',
+    groups.flat().filter((t) => !t.soon && t.onClick).map((t) => ({
+      id: 'tool.' + t.id,
+      title: t.label,
+      icon: icons[t.icon],
+      shortcut: t.shortcut,
+      aliases: t.aliases ?? TOOL_ALIASES[t.id],
+      disabled: t.disabled ? (t.why ?? 'Not available right now') : undefined,
+      run: t.onClick!,
+    })),
+  );
   if (!target) return null;
   return createPortal(
     <>
@@ -105,58 +124,76 @@ export function Segmented<T extends string>({ value, options, onChange }: { valu
   );
 }
 
-/** Number input that accepts simple expressions (e.g. 25/2) and only reports valid numbers. */
-export function NumberField({ label, value, unit, onChange, min }: { label: string; value: number; unit?: string; onChange: (v: number) => void; min?: number }) {
-  return <NumInput label={label} text={String(value)} unit={unit} parse={parseNumber} prev={value} onChange={onChange} min={min} />;
+interface FieldProps {
+  label: string;
+  value: number;
+  min?: number;
+  /** the formula behind the value, when it uses variables (#width / 2) */
+  expr?: string;
+  /** the field can follow variables: onChange gets the formula too, or undefined for a plain value */
+  linkable?: boolean;
+  onChange: (v: number, expr?: string) => void;
+}
+
+/** Number input that accepts formulas (e.g. 25/2, #count * 2) and only reports valid numbers. */
+export function NumberField({ unit, ...p }: FieldProps & { unit?: string }) {
+  return <NumInput {...p} text={String(p.value)} result={`${p.value}${unit ? ' ' + unit : ''}`} unit={unit} parse={(s) => parseInput(s, 'number')} />;
 }
 
 /**
  * Length input in the document's units (value and onChange are in mm). Accepts expressions and
- * any unit, e.g. 3' 6", 1/2", 25 mm, 2*1.5in; a bare number is in the document unit.
+ * any unit, e.g. 3' 6", 1/2", 25 mm, 2*1.5in, #width/2; a bare number is in the document unit.
  */
-export function LengthField({ label, value, onChange, min }: { label: string; value: number; onChange: (v: number) => void; min?: number }) {
+export function LengthField(p: FieldProps) {
   const units = useUnits();
   return (
     <NumInput
+      {...p}
       length
-      label={label}
-      text={formatLength(value, units)}
+      text={formatLength(p.value, units)}
+      result={showLength(p.value, units)}
       unit={units === 'ft' ? undefined : units}
-      parse={(s) => parseLength(s, units)}
-      prev={value}
-      onChange={onChange}
-      min={min}
+      parse={(s) => parseInput(s, 'length', units)}
     />
   );
 }
 
-function NumInput(p: { length?: boolean; label: string; text: string; unit?: string; parse: (s: string) => number; prev: number; onChange: (v: number) => void; min?: number }) {
+function NumInput(p: FieldProps & { length?: boolean; text: string; result: string; unit?: string; parse: (s: string) => ParsedInput }) {
+  useVarScope(); // a result shown next to a formula follows its variables
+  const [error, setError] = useState<string | null>(null);
+  const shown = p.expr ?? p.text;
   const commit = (el: HTMLInputElement) => {
-    const v = p.parse(el.value);
-    if (!Number.isFinite(v) || (p.min !== undefined && v < p.min)) {
-      el.value = p.text;
-      return;
-    }
-    const r = +v.toFixed(6);
-    if (r !== p.prev) p.onChange(r);
-    else el.value = p.text;
+    if (el.value.trim() === shown) { el.value = shown; setError(null); return; }
+    const r = p.parse(el.value);
+    const why =
+      r.error ??
+      (r.expr && !p.linkable ? "This field can't follow a variable yet. Type a value" : p.min !== undefined && r.value! < p.min ? `Must be ${p.min} or more` : null);
+    setError(why);
+    if (why) return;
+    const v = +r.value!.toFixed(6);
+    if (v !== p.value || r.expr !== p.expr) p.onChange(v, r.expr);
+    else el.value = shown;
   };
   return (
-    <label className="fd-field">
+    <label className={'fd-field' + (error ? ' bad' : '')}>
       <span>{p.label}</span>
       <span className="fd-number">
         <input
           type="text"
           inputMode={p.length ? 'text' : 'decimal'}
-          defaultValue={p.text}
-          key={p.text}
+          defaultValue={shown}
+          key={shown}
+          data-formula={p.linkable ? '' : undefined}
+          aria-invalid={error ? true : undefined}
+          onInput={() => error && setError(null)}
           onBlur={(e) => commit(e.currentTarget)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') commit(e.currentTarget);
           }}
         />
-        {p.unit && <em>{p.unit}</em>}
+        {p.expr ? <em className="fd-result">= {p.result}</em> : p.unit && <em>{p.unit}</em>}
       </span>
+      {error && <span className="fd-error" role="alert">{error}. The value is still {p.result}.</span>}
     </label>
   );
 }

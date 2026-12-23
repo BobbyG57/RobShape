@@ -36,6 +36,27 @@ export interface SketchEntity {
   dMode?: 'aligned' | 'h' | 'v';
   /** construction geometry (Q) never makes profiles */
   construction?: boolean;
+  /** formulas behind the driving dimensions d, dd and dr (see Variable) */
+  exprs?: Exprs;
+}
+
+/**
+ * Formulas behind numbers, by field name: {"depth": "#width / 2"}. The number itself always holds the
+ * current result, so anything that reads the document can ignore these. Only formulas that use a
+ * variable are kept; model/variables.ts works them out again when a variable changes.
+ */
+export type Exprs = Record<string, string>;
+
+/** A named value for the whole document, used in inputs as #name. */
+export interface Variable {
+  id: string;
+  /** letters, digits and _; unique whatever the case */
+  name: string;
+  /** length: value is in mm. number: a plain number, such as a count, a ratio or degrees */
+  kind: 'length' | 'number';
+  value: number;
+  /** formula, when it uses other variables; value is its result */
+  expr?: string;
 }
 
 /**
@@ -65,7 +86,7 @@ export type SketchConstraint =
    * sf * dir(f) (dir = p0 to p1), turning from e's ray to f's in direction s (+1 counter-clockwise).
    * at: text position relative to where the lines cross.
    */
-  | { id: string; t: 'angle'; e: string; f: string; v: number; se: 1 | -1; sf: 1 | -1; s: 1 | -1; at?: Vec2 };
+  | { id: string; t: 'angle'; e: string; f: string; v: number; se: 1 | -1; sf: 1 | -1; s: 1 | -1; at?: Vec2; expr?: string };
 
 /**
  * Distance dimension between two things: points a and b (straight, or only across / up with dir), point a and
@@ -78,6 +99,8 @@ interface FeatureBase {
   id: string;
   name: string;
   suppressed?: boolean;
+  /** formulas behind this feature's numbers (depth, radius, angle...) */
+  exprs?: Exprs;
 }
 export interface SketchFeature extends FeatureBase {
   type: 'sketch';
@@ -357,6 +380,7 @@ export interface RsDocument {
   units?: LengthUnit;
   tabs: Tab[];
   imports: ImportedFile[];
+  variables?: Variable[];
 }
 
 let counter = 0;
@@ -410,5 +434,5 @@ export function normalizeDocument(raw: unknown): RsDocument {
     return { ...emptyPartStudio(t.name), ...t, rollback: (t as PartStudio).rollback ?? null };
   });
   const units = d.units && d.units in MM_PER ? d.units : 'mm';
-  return { version: 1, name: d.name || 'Untitled document', units, tabs, imports: d.imports ?? [] };
+  return { version: 1, name: d.name || 'Untitled document', units, tabs, imports: d.imports ?? [], ...(d.variables?.length ? { variables: d.variables } : {}) };
 }

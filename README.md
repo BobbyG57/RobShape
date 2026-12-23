@@ -101,6 +101,18 @@ The kernel works out why (`roundFailure` and `shellFailure` in `src/kernel/kerne
 
 Sketches do the same: when constraints and dimensions can't all hold, `findConflicts` in `src/partstudio/solver.ts` marks the unsatisfied ones and their lines red, the banner says "Over defined: N in conflict", and its button deletes the one whose removal fixes the sketch (what you just added or changed comes first). `npm run test:sketch` checks it.
 
+## Command search
+
+Press **S** (or Ctrl+K, also while typing in a field) and type a few letters of a tool, or another word for it: "bevel" finds Chamfer, "project" finds Use / convert. Enter runs it. It covers the tools on the current toolbar, views, section and measure, features to edit, tabs, units and the document menu, with recently used tools first. In a sketch, picking a part tool such as Extrude finishes the sketch and starts the tool on it. Esc goes back to Select in a sketch, which used to be S.
+
+Whatever is on screen publishes its actions with `useSearchActions` (`src/commands/search.ts`); the shared `Toolbar` does it for every tool button, so a new tool shows up by itself. Other words for a tool go in its command's `aliases`, or in `TOOL_ALIASES` for sketch and assembly tools.
+
+## Variables and formulas
+
+The **(x)** button on the toolbar opens the document's variables: named lengths, or plain numbers for counts and angles, which can be formulas themselves. Type `#name` in any Part Studio feature field or sketch dimension, for example `#width / 2 + 3 mm`; suggestions appear after the `#`. Change a variable and every tab's sketches and features follow, as one undo step. Dimensions that follow a variable are blue. Renaming updates the formulas; deleting a variable leaves the sizes as they are. Formulas know `+ - * /`, brackets, units, `pi`, `min`, `max`, `abs`, `sqrt`, `round`, `floor`, `ceil`, `sin`, `cos` and `tan` (degrees). Mates and mate connectors don't follow variables yet.
+
+The number is always stored next to its formula, so the kernel and exports never see a formula. `src/model/units.ts` reads formulas, `src/model/variables.ts` keeps numbers up to date (`refreshVariables`, run on every change and after every command). A new number field gets this by passing `linkable` and `expr` to `LengthField` or `NumberField`. `npm run test:variables` checks it.
+
 ## Commands (for scripts and Claude)
 
 Every modeling tool is a named command in `src/commands/commands.ts` (`part.extrude`, `part.fillet`, `asm.mate`, `tab.rename`, ...) with typed inputs, aliases (bevel finds Chamfer) and its keyboard shortcut. The toolbar labels, icons and Shift+letter keys come from this list, and the same commands run three ways:
@@ -113,6 +125,7 @@ npm run rs -- help                                    # every command and its in
 npm run rs -- new bracket.robshape "Bracket"
 npm run rs -- run bracket.robshape part.sketch '{"plane":"Top","ents":[{"t":"rect","p":[[0,0],[40,20]]}]}'
 npm run rs -- run bracket.robshape part.extrude '{"depth":10}'
+npm run rs -- run bracket.robshape var.add '{"name":"thick","value":12}'   # then use "#thick" as a depth, radius...
 npm run rs -- inspect bracket.robshape --geometry      # features, parts, every face and edge with its number
 npm run rs -- run bracket.robshape part.fillet '{"edges":[{"part":"Part 1","edge":3}],"radius":3}'
 npm run rs -- run bracket.robshape part.edit '{"feature":"Extrude 1","set":{"depth":"1 in"}}'

@@ -22,7 +22,8 @@ import {
 import type { PlaneName, Viewer } from '../viewer/Viewer';
 import { COLORS } from '../viewer/Viewer';
 import { buildPartObject, faceGeometry, faceOfTriangle } from '../viewer/meshObject';
-import { getUnits, inUnits, niceDefault, showLength, useUnits } from '../model/units';
+import { getUnits, inUnits, niceDefault, showLength, useUnits, useVarScope } from '../model/units';
+import { refreshFeature } from '../model/variables';
 import { DialogFrame, LengthField, NumberField, Segmented, Toolbar, type ToolDef } from '../ui/Toolbar';
 import { ContextMenu, useContextMenu, type MenuItem } from '../ui/ContextMenu';
 import { icons, type IconName } from '../components/icons';
@@ -32,6 +33,7 @@ import { applyProjections, applyRefFixes } from './linked';
 import { dropOpenSketch, keepOpenSketch, openSketchOf } from './openSketch';
 import { setUndoScope, type UndoScope } from '../model/history';
 import { COMMANDS, FEATURE_TITLE, meta } from '../commands/commands';
+import { useSearchActions, type SearchAction } from '../commands/search';
 import { PLANE_LABEL, faceFrameOf, frameKey, frameMatrix, frameViewDir, isPlanarFace, planeFrame, planeMatrix, sketchFrameOf, sketchPlaneLabel } from './geometry';
 
 /** Feature names as the command list has them (src/commands/commands.ts). */
@@ -83,6 +85,8 @@ interface StartSeed {
   edges?: EdgeRef[];
   helix?: { edge?: EdgeRef; face?: FaceRef };
   parts?: string[];
+  /** the sketch to extrude or revolve, instead of the last one */
+  sketch?: string;
 }
 /** One-click fixes for a failed fillet, chamfer or shell, from what the kernel found (status.cause). */
 function quickFixes(draft: Feature, cause: FailureCause | undefined, upd: (patch: Partial<Feature>) => void) {
@@ -543,10 +547,10 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
           draft = { ...base, type, plane: target?.plane ?? 'XY', offset: 0, planeRef: target?.planeRef, face: target?.face, ents: [], cons: [] };
           break;
         case 'extrude':
-          draft = { ...base, type, sketch: lastSketch, depth: niceDefault(20), op, flip: false, symmetric: false };
+          draft = { ...base, type, sketch: seed?.sketch ?? lastSketch, depth: niceDefault(20), op, flip: false, symmetric: false };
           break;
         case 'revolve':
-          draft = { ...base, type, sketch: lastSketch, axis: 'y', angle: 360, op };
+          draft = { ...base, type, sketch: seed?.sketch ?? lastSketch, axis: 'y', angle: 360, op };
           break;
         case 'fillet':
           draft = { ...base, type, radius: niceDefault(2), edges: seed?.edges ?? [] };
@@ -615,6 +619,16 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     }
     setEditing({ draft, isNew: false, index });
   };
+
+  // a variable changed while a feature is open: its preview follows (an open sketch catches up when it is finished)
+  const varScope = useVarScope();
+  useEffect(() => {
+    setEditing((e) => {
+      if (!e || e.draft.type === 'sketch') return e;
+      const draft = refreshFeature(e.draft, varScope);
+      return draft === e.draft ? e : { ...e, draft };
+    });
+  }, [varScope]);
 
   const setDraft = (fn: (d: Feature) => Feature) => setEditing((e) => (e ? { ...e, draft: fn(e.draft) } : e));
 
@@ -1070,7 +1084,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
   // names, icons and shortcuts come from the command list (src/commands/commands.ts), shared with the CLI and command search
   const tool = (cmd: string) => {
     const m = meta(cmd);
-    return { label: m.label, icon: m.icon as IconName, shortcut: m.shortcut };
+    return { label: m.label, icon: m.icon as IconName, shortcut: m.shortcut, aliases: m.aliases };
   };
   const draft = editing?.draft;
   const modelTools: ToolDef[][] = ([
@@ -1096,13 +1110,13 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       { id: 'helix', ...tool('part.helix'), onClick: () => start('helix') },
     ],
     [{ id: 'import', label: importing ? `Importing ${importing}…` : 'Import STEP', icon: 'import', disabled: !!importing, onClick: () => stepInput.current?.click() }],
-  ] as ToolDef[][]).map((g) => g.map((t) => ({ ...t, active: draft?.type === t.id, disabled: t.disabled || (!!editing && !t.soon) })));
+  ] as ToolDef[][]).map((g) => g.map((t) => ({ ...t, active: draft?.type === t.id, disabled: t.disabled || (!!editing && !t.soon), why: editing ? `Finish or cancel ${editing.draft.name} first` : undefined })));
 
   const sk = sketcher.current;
   const setTool = (t: SketchTool) => sk?.setTool(t);
   const sketchTools: ToolDef[][] = [
     [
-      { id: 'select', label: 'Select', icon: 'select', shortcut: 'S', active: sketchUi.tool === 'select', onClick: () => setTool('select') },
+      { id: 'select', label: 'Select', icon: 'select', shortcut: 'Esc', active: sketchUi.tool === 'select', onClick: () => setTool('select') },
     ],
     [
       { id: 'line', label: 'Line', icon: 'line', shortcut: 'L', active: sketchUi.tool === 'line', onClick: () => setTool('line') },
@@ -1137,6 +1151,40 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     [{ id: 'finish', label: 'Finish sketch', icon: 'finish', shortcut: 'Enter', primary: true, onClick: accept }],
   ];
 
+  // ---------- command search ----------
+  // while sketching, picking a part tool finishes the sketch and starts that tool on it
+  const startNext = useRef<{ type: FeatureType; sketch: string } | null>(null);
+  useEffect(() => {
+    if (editing || !startNext.current) return;
+    const { type, sketch } = startNext.current;
+    startNext.current = null;
+    startRef.current(type, { sketch });
+  }, [editing]);
+  useSearchActions('editor', [
+    ...(isSketching
+      ? [
+          ...modelTools.flat().filter((t) => t.id !== 'sketch' && t.id !== 'import').map((t): SearchAction => ({
+            id: 'tool.' + t.id,
+            title: t.label,
+            icon: icons[t.icon],
+            aliases: t.aliases,
+            note: 'finishes this sketch',
+            after: true,
+            run: () => { startNext.current = { type: t.id as FeatureType, sketch: editing!.draft.id }; accept(); },
+          })),
+          { id: 'sketch.constraints', title: showCons ? 'Hide constraints' : 'Show constraints', icon: showCons ? icons.eyeOff : icons.eye, quiet: true, run: () => setShowCons(!showCons) },
+          { id: 'sketch.dim', title: fade ? 'Show parts normally' : 'Dim parts', icon: icons.display, aliases: ['fade'], quiet: true, run: () => setFade(!fade) },
+        ]
+      : []),
+    ...(editing
+      ? []
+      : [
+          ...ps.features.map((f): SearchAction => ({ id: 'feature.' + f.id, title: `Edit ${f.name}`, icon: icons[f.type], aliases: [f.name], note: 'feature', quiet: true, after: true, run: () => edit(f.id) })),
+          { id: 'part.showAll', title: 'Show all parts', icon: icons.eye, aliases: ['unhide'], quiet: true, disabled: ps.hiddenParts?.length ? undefined : 'No parts are hidden', run: () => setPartsHidden('all', false) },
+          { id: 'part.exportStep', title: selParts.length ? 'Export selected parts as STEP' : 'Export all parts as STEP', icon: icons.download, aliases: ['save step', 'download step', 'stp'], disabled: hasBody && !exporting ? undefined : 'No parts to export', run: () => void exportStep() },
+        ]),
+  ]);
+
   // ---------- dialog ----------
   const status = draft ? (PICKS_GEOMETRY.has(draft.type) ? preview : result)?.status[draft.id] : undefined;
   const sketchesBefore = editing
@@ -1146,7 +1194,20 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
 
   let dialog: React.ReactNode = null;
   if (editing && draft) {
-    const upd = (patch: Partial<Feature>) => setDraft((d) => ({ ...d, ...patch }) as Feature);
+    const upd = (patch: Partial<Feature>) =>
+      setDraft((d) => {
+        // a value set by hand (or by a quick fix) lets go of the formula it had
+        const { exprs, ...rest } = d;
+        const left = Object.fromEntries(Object.entries({ ...exprs, ...patch.exprs }).filter(([k]) => !(k in patch) || patch.exprs?.[k]));
+        return { ...rest, ...patch, exprs: Object.keys(left).length ? left : undefined } as Feature;
+      });
+    /** value, formula and change handler of a number field of this feature */
+    const num = (k: string, fallback = 0) => ({
+      value: ((draft as unknown as Record<string, number>)[k] ?? fallback),
+      expr: draft.exprs?.[k],
+      linkable: true,
+      onChange: (v: number, expr?: string) => upd({ [k]: v, ...(expr ? { exprs: { [k]: expr } } : {}) } as Partial<Feature>),
+    });
     let body: React.ReactNode = null;
     let canOk = true;
     // extrude, revolve, sweep: which parts they change
@@ -1186,7 +1247,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
               <span>Sketch plane</span>
               <span className="v">{pick ? 'Select a plane or flat face in the view' : label}</span>
             </button>
-            {!pick && !draft.planeRef && !draft.face && <LengthField label="Offset from plane" value={draft.offset} onChange={(v) => upd({ offset: v })} />}
+            {!pick && !draft.planeRef && !draft.face && <LengthField label="Offset from plane" {...num('offset')} />}
             {!pick && (
               <div className="fd-note">
                 {draft.ents.length} {draft.ents.length === 1 ? 'entity' : 'entities'}, {(draft.cons ?? []).length} constraints. Closed loops become regions; construction lines (Q) are ignored.
@@ -1218,7 +1279,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
             </label>
             {draft.type === 'extrude' ? (
               <>
-                <LengthField label="Depth" value={draft.depth} onChange={(v) => upd({ depth: v })} />
+                <LengthField label="Depth" {...num('depth')} />
                 <label className="fd-check"><input type="checkbox" checked={!!draft.symmetric} onChange={(e) => upd({ symmetric: e.target.checked })} /> Symmetric</label>
                 {!draft.symmetric && <label className="fd-check"><input type="checkbox" checked={!!draft.flip} onChange={(e) => upd({ flip: e.target.checked })} /> Opposite direction</label>}
               </>
@@ -1234,7 +1295,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
                     ))}
                   </select>
                 </label>
-                <NumberField label="Angle" unit="deg" value={draft.angle} onChange={(v) => upd({ angle: v })} />
+                <NumberField label="Angle" unit="deg" {...num('angle')} />
               </>
             )}
           </>
@@ -1247,7 +1308,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
         body = (
           <>
             <div className="fd-selection">{draft.edges.length ? `${draft.edges.length} edge${draft.edges.length > 1 ? 's' : ''} selected` : 'Click edges in the view'}</div>
-            <LengthField label={draft.type === 'fillet' ? 'Radius' : 'Distance'} min={0} value={draft.radius} onChange={(v) => upd({ radius: v })} />
+            <LengthField label={draft.type === 'fillet' ? 'Radius' : 'Distance'} min={0} {...num('radius')} />
             {draft.edges.length > 0 && <button className="link-btn" onClick={() => upd({ edges: [] })}>Clear selection</button>}
           </>
         );
@@ -1257,7 +1318,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
         body = (
           <>
             <div className="fd-selection">{draft.faces.length ? `${draft.faces.length} face${draft.faces.length > 1 ? 's' : ''} to remove` : 'Click faces to remove'}</div>
-            <LengthField label="Thickness" min={0} value={draft.thickness} onChange={(v) => upd({ thickness: v })} />
+            <LengthField label="Thickness" min={0} {...num('thickness')} />
             <label className="fd-check"><input type="checkbox" checked={shellOutward(draft)} onChange={(e) => upd({ side: e.target.checked ? 'out' : 'in' })} /> Thicken outward</label>
             <div className="fd-note">{shellOutward(draft) ? 'The wall is added outside, so the part gets bigger.' : 'The wall is inside: the part keeps its outside size.'}</div>
           </>
@@ -1270,7 +1331,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
           <>
             <Segmented value={draft.mode} options={[['offset', 'Offset'], ['translate', 'Translate']]} onChange={(mode) => upd({ mode })} />
             <div className="fd-selection">{draft.faces.length ? `${draft.faces.length} face${draft.faces.length > 1 ? 's' : ''}` : 'Click flat faces, or round holes and bosses'}</div>
-            <LengthField label="Distance" value={draft.distance} onChange={(v) => upd({ distance: v })} />
+            <LengthField label="Distance" {...num('distance')} />
             {draft.mode === 'translate' ? (
               <>
                 <Segmented value={draft.dir ?? 'normal'} options={dirs} onChange={(dir) => upd({ dir })} />
@@ -1375,7 +1436,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
               <span>Faces to taper</span>
               <span className="v">{draft.faces.length ? `${draft.faces.length} face${draft.faces.length > 1 ? 's' : ''}` : 'Click the side faces in the view'}</span>
             </button>
-            <NumberField label="Angle" unit="deg" min={0} value={draft.angle} onChange={(v) => upd({ angle: v })} />
+            <NumberField label="Angle" unit="deg" min={0} {...num('angle')} />
             <div className="fd-field">
               <span>Keep size at</span>
               {draft.neutral ? (
@@ -1427,13 +1488,13 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
             </label>
             <Segmented value={draft.mode} options={[['pitch', 'Height + pitch'], ['turns', 'Height + turns']]} onChange={(mode) => upd({ mode })} />
             {r.face && <label className="fd-check"><input type="checkbox" checked={!!draft.fitHeight} onChange={(e) => upd({ fitHeight: e.target.checked })} /> Full length of the face</label>}
-            {!(r.face && draft.fitHeight) && <LengthField label="Height" min={0} value={draft.height} onChange={(v) => upd({ height: v })} />}
+            {!(r.face && draft.fitHeight) && <LengthField label="Height" min={0} {...num('height')} />}
             {draft.mode === 'pitch' ? (
-              <LengthField label="Pitch" min={0} value={draft.pitch} onChange={(v) => upd({ pitch: v })} />
+              <LengthField label="Pitch" min={0} {...num('pitch')} />
             ) : (
-              <NumberField label="Turns" unit="" min={0} value={draft.turns} onChange={(v) => upd({ turns: v })} />
+              <NumberField label="Turns" unit="" min={0} {...num('turns')} />
             )}
-            <NumberField label="Start angle" unit="deg" value={draft.startAngle ?? 0} onChange={(v) => upd({ startAngle: v })} />
+            <NumberField label="Start angle" unit="deg" {...num('startAngle')} />
             <label className="fd-check"><input type="checkbox" checked={!!draft.flip} onChange={(e) => upd({ flip: e.target.checked })} /> Opposite direction</label>
             <label className="fd-check"><input type="checkbox" checked={!!draft.leftHand} onChange={(e) => upd({ leftHand: e.target.checked })} /> Left-handed (counter-clockwise)</label>
             {!(r.face && draft.fitHeight) && isFinite(turns) && <div className="fd-note">{+turns.toFixed(2)} turns. Use it as a Sweep path for springs and threads.</div>}
@@ -1451,7 +1512,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
                 {(['XY', 'XZ', 'YZ'] as PlaneId[]).map((p) => <option key={p} value={p}>{PLANE_LABEL[p]}</option>)}
               </select>
             </label>
-            <LengthField label="Distance" value={draft.offset} onChange={(v) => upd({ offset: v })} />
+            <LengthField label="Distance" {...num('offset')} />
           </>
         );
         break;
@@ -1549,7 +1610,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
             sel.ents > 0 && { label: 'Delete', icon: icons.trash, hint: 'Del', danger: true, onSelect: () => s.deleteSelected() },
           ]
         : [
-            tool('select', 'Select', 'select', 'S'),
+            tool('select', 'Select', 'select', 'Esc'),
             tool('line', 'Line', 'line', 'L'),
             tool('rect', 'Rectangle', 'rect', 'G'),
             tool('circle', 'Circle', 'circle', 'C'),

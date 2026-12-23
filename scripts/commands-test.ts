@@ -51,6 +51,17 @@ check('missing inputs are refused', throws(() => runCommand(doc, 'part.fillet', 
 check('unknown parts are refused', throws(() => runCommand(doc, 'part.fillet', { edges: [{ part: 'Part 7', edge: 1 }], radius: 2 }), /No part "Part 7"/));
 check('known part names resolve', runCommand(doc, 'part.fillet', { edges: [{ part: 'Part 1', edge: 1 }], radius: 2 }, [{ tab: ps().id, id: 'body1', name: 'Part 1' }]).doc.tabs.some((t) => t.kind === 'partStudio' && t.features.some((f) => JSON.stringify(f).includes('"b":"body1"'))));
 check('bad units are refused', throws(() => runCommand(doc, 'doc.units', { units: 'cubits' }), /must be one of/));
+{
+  const parts = [{ tab: ps().id, id: 'body1', name: 'Part 1' }];
+  const made = (id: string, args: Record<string, unknown>) => {
+    const res = runCommand(doc, id, args, parts);
+    return (res.doc.tabs.find((t) => t.kind === 'partStudio') as PartStudio).features.find((f) => f.id === res.created?.id) as unknown as { scope?: string[]; side?: string };
+  };
+  check('extrude cuts the parts it is given', made('part.extrude', { depth: 5, op: 'remove', scope: ['Part 1'] }).scope?.join() === 'body1');
+  check('extrude without parts leaves scope out', !('scope' in made('part.extrude', { depth: 5, op: 'remove' })));
+  check('shell goes inward', made('part.shell', { faces: [{ part: 'Part 1', face: 0 }], thickness: 2 }).side === 'in');
+  check('shell can go outward', made('part.shell', { faces: [{ part: 'Part 1', face: 0 }], thickness: 2, outward: true }).side === 'out');
+}
 doc = runCommand(doc, 'tab.addAssembly', {}).doc;
 check('tab.addAssembly adds a tab', doc.tabs.filter((t) => t.kind === 'assembly').length === 2);
 

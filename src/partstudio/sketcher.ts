@@ -10,10 +10,10 @@ import * as THREE from 'three';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
-import type { PtRef, SketchConstraint, SketchEntity, Vec2 } from '../model/document';
+import type { DistanceDim, PtRef, SketchConstraint, SketchEntity, Vec2 } from '../model/document';
 import type { Viewer } from '../viewer/Viewer';
 import { COLORS as VIEW_COLORS } from '../viewer/Viewer';
-import { ORIGIN, analyzeDof, dimItem, findConflicts, withoutItem, type Conflicts, coincidentGroup, entityRefs, point, pruneConstraints, rectLines, refKey, sameRef, solve, upgradeSketch } from './solver';
+import { ORIGIN, analyzeDof, dimItem, distanceSpan, measureDistance, findConflicts, withoutItem, type Conflicts, coincidentGroup, entityRefs, point, pruneConstraints, rectLines, refKey, sameRef, solve, upgradeSketch } from './solver';
 import { arcInfo, inSweep, sampleEntity } from '../kernel/sketchGeom.js';
 import * as ops from './sketchOps';
 import { formatLength, getUnits, MM_PER, niceDefault, parseInput, parseLength, showLength, subscribeUnits } from '../model/units';
@@ -149,12 +149,31 @@ function showInputError(form: HTMLElement, inp: HTMLInputElement, text: string) 
   inp.select();
 }
 
+/** What the dimension tool has picked: a point, or a line, circle or arc. */
+type DimPick = { r: PtRef } | { e: string };
+/** Make a form's field ready to type in. A form opened on pointer down would lose the focus again to the mouse press of the same click, so that press is held back. */
+function focusField(inp?: HTMLInputElement) {
+  inp?.focus();
+  inp?.select();
+  const hold = (e: Event) => e.preventDefault();
+  const end = () => {
+    window.removeEventListener('mousedown', hold, true);
+    window.removeEventListener('pointerdown', end, true);
+    window.removeEventListener('pointerup', end, true);
+  };
+  window.addEventListener('mousedown', hold, true);
+  window.addEventListener('pointerdown', end, true);
+  window.addEventListener('pointerup', end, true);
+}
+
 export interface SketcherCallbacks {
   /** Entities or constraints changed. `final` is false while dragging. */
   onChange(ents: SketchEntity[], cons: SketchConstraint[], final: boolean): void;
   onHint(text: string): void;
   onToolChange(tool: SketchTool, construction: boolean, conKind: string | null): void;
   /** Constraint status and selection, for the sketch banner. dof = 0 means fully defined. */
+  /** the sketch's own undo and redo steps became available or ran out */
+  onSteps?: (canUndo: boolean, canRedo: boolean) => void;
   onStatus?(s: SketchStatus): void;
 }
 
@@ -204,8 +223,14 @@ export class Sketcher {
   private live: HTMLDivElement;
   private inferEl: HTMLDivElement;
   private dimEditor: HTMLDivElement | null = null;
-  /** dimension tool: the first line picked, waiting for a second line (angle) or a placement click (length) */
-  private dimFirst: string | null = null;
+  /** dimension tool: the first thing picked, waiting for a second one or a placement click (its own size) */
+  private dimFirst: DimPick | null = null;
+  /** dimension tool: a distance following the pointer until a click places it */
+  private dimPlace: DistanceDim | null = null;
+  /** undo steps of this sketch: the states before and after `now` */
+  private past: string[] = [];
+  private future: string[] = [];
+  private now = '';
   private frame = () => this.positionLabels();
   private offUnits: () => void;
 
@@ -250,6 +275,7 @@ export class Sketcher {
     window.addEventListener('keydown', this.onKey);
     this.buildPlane();
     this.analyze();
+    this.now = this.snapshot();
     this.setTool('line');
     if (up.changed) this.cb.onChange(structuredClone(this.ents), structuredClone(this.cons), true);
   }
@@ -270,6 +296,44 @@ export class Sketcher {
     this.viewer.setCursor('');
   }
 
+  // ---------- undo ----------
+  private snapshot() { return JSON.stringify([this.ents, this.cons]); }
+
+  /** Make what changed one undo step. */
+  private record() {
+    const s = this.snapshot();
+    if (s === this.now) return;
+    this.past.push(this.now);
+    if (this.past.length > 200) this.past.shift();
+    this.future = [];
+    this.now = s;
+    this.cb.onSteps?.(true, false);
+  }
+
+  undo() { this.step(this.past, this.future); }
+  redo() { this.step(this.future, this.past); }
+
+  private step(from: string[], to: string[]) {
+    // a half-drawn shape goes first, and stays gone
+    this.drawState = null;
+    this.drag = null;
+    const s = from.pop();
+    if (s !== undefined) {
+      to.push(this.now);
+      this.now = s;
+      [this.ents, this.cons] = JSON.parse(s);
+      this.selected.clear();
+      this.selPts.clear();
+    }
+    this.dimEditor?.remove();
+    this.dimEditor = null;
+    this.setTool(this.tool === 'con' ? 'select' : this.tool);
+    this.analyze();
+    this.render();
+    this.cb.onSteps?.(this.past.length > 0, this.future.length > 0);
+    this.cb.onChange(structuredClone(this.ents), structuredClone(this.cons), true);
+  }
+
   setPlane(m: THREE.Matrix4) {
     this.plane = m;
     this.group.matrix.copy(m);
@@ -284,6 +348,7 @@ export class Sketcher {
     if (t !== 'con') this.conKind = null;
     if (t !== 'mirror') this.mirrorAxis = null;
     this.dimFirst = null;
+    this.dimPlace = null;
     this.paintEdge(null);
     this.drawState = null;
     this.preview = null; this.previewPoly = null;
@@ -404,7 +469,7 @@ export class Sketcher {
   /** every constraint and driving dimension with its value, to see which one an edit added or changed */
   private itemValues() {
     const m = new Map<string, string>();
-    for (const c of this.cons) m.set(c.id, c.t === 'angle' ? String(c.v) : c.t);
+    for (const c of this.cons) m.set(c.id, c.t === 'angle' || c.t === 'distance' ? String(c.v) : c.t);
     for (const e of this.ents) {
       const v = e.d ?? e.dd ?? e.dr;
       if (v) m.set(dimItem(e.id), String(v) + (e.dMode ?? ''));
@@ -419,7 +484,7 @@ export class Sketcher {
       return e ? 'dimension ' + (e.t === 'circle' ? '⌀' + dimText(e.dd!) : e.t === 'arc' ? 'R' + dimText(e.dr!) : dimText(e.d!)) : 'dimension';
     }
     const c = this.cons.find((x) => x.id === id);
-    return !c ? 'constraint' : c.t === 'angle' ? `angle ${fmt(c.v)}°` : CON_TITLE[c.t] ?? c.t;
+    return !c ? 'constraint' : c.t === 'angle' ? `angle ${fmt(c.v)}°` : c.t === 'distance' ? `dimension ${dimText(c.v)}` : CON_TITLE[c.t] ?? c.t;
   }
 
   /** Delete one constraint or driving dimension (from the over-defined banner). */
@@ -442,9 +507,10 @@ export class Sketcher {
    */
   contextPick(ev: { clientX: number; clientY: number }): { ents: number; pts: number; constraints: ops.ConstraintKind[] } {
     if (this.tool === 'spline' && this.drawState) this.finishSpline();
-    else if (this.drawState || this.dimFirst) {
+    else if (this.drawState || this.dimFirst || this.dimPlace) {
       this.drawState = null;
       this.dimFirst = null;
+      this.dimPlace = null;
       this.preview = null; this.previewPoly = null; this.inference = null;
       this.live.hidden = true; this.inferEl.hidden = true;
       this.hint();
@@ -502,7 +568,7 @@ export class Sketcher {
     const k = e.key.toLowerCase();
     if (k === 'escape') {
       if (this.tool === 'spline' && this.drawState) { this.finishSpline(); this.hint(); }
-      else if (this.dimFirst) { this.dimFirst = null; this.hint(); this.render(); }
+      else if (this.dimFirst || this.dimPlace) { this.dimFirst = null; this.dimPlace = null; this.hint(); this.render(); }
       else if (this.drawState) { this.drawState = null; this.preview = null; this.previewPoly = null; this.inference = null; this.live.hidden = true; this.inferEl.hidden = true; this.hint(); this.render(); }
       else if (this.tool !== 'select') this.setTool('select');
       else { this.selected.clear(); this.selPts.clear(); this.render(); this.status(); }
@@ -664,17 +730,7 @@ export class Sketcher {
       return true;
     }
     if (this.tool === 'dim') {
-      const e = this.pickEntity(raw);
-      const first = this.dimFirst ? this.ents.find((x) => x.id === this.dimFirst) : undefined;
-      this.dimFirst = null;
-      if (first && e && e.t === 'line' && e.id !== first.id) {
-        // second line: angle between the two, measured in the corner the click is in
-        if (!this.addAngle(first, e, raw, ev)) this.cb.onHint('Those lines are parallel, so there is no angle to dimension.');
-      } else if (first && (!e || e.id === first.id)) this.openDimEditor(first, ev);
-      else if (e?.t === 'line') {
-        this.dimFirst = e.id;
-        this.cb.onHint('Click another line for an angle, or click this line again (or empty space) for its length.');
-      } else if (e) this.openDimEditor(e, ev);
+      this.pickDimension(raw, ev);
       this.render();
       return false;
     }
@@ -885,6 +941,23 @@ export class Sketcher {
       return;
     }
     if (this.tool === 'select' || this.tool === 'dim' || this.tool === 'trim' || this.tool === 'fillet' || this.tool === 'mirror' || this.tool === 'con') {
+      if (this.dimPlace) {
+        this.aimDistance(this.dimPlace, raw);
+        this.hover = null;
+        this.hoverVertex = null;
+        this.viewer.setCursor('crosshair');
+        this.render();
+        return;
+      }
+      if (this.tool === 'dim') {
+        const p = this.pickDim(raw);
+        // with something picked, an edge of the part works too
+        this.paintEdge(!p && this.dimFirst ? this.pickModelEdge(ev) : null);
+        this.viewer.setCursor(p || this.hoverEdge ? 'pointer' : 'crosshair');
+        this.hoverVertex = p && 'r' in p ? refKey(p.r) : null;
+        this.setHover(p && 'e' in p ? p.e : null, true);
+        return;
+      }
       const wantsVertex = this.tool === 'select' || this.tool === 'fillet' || this.tool === 'con';
       const v = wantsVertex ? this.pickVertex(raw) : null;
       const e = v || this.tool === 'fillet' ? null : this.pickEntity(raw);
@@ -1012,7 +1085,7 @@ export class Sketcher {
       tarc: ds ? 'Click the end of the arc; keep clicking to chain tangent arcs, Esc to stop.' : 'Click the end of a line or arc to start a tangent arc.',
       spline: ds ? 'Click more points. Double-click or Esc to finish; ending on a point finishes too.' : 'Click the first point of the spline.',
       polygon: (ds ? 'Click a corner.' : 'Click the centre.') + ` ${this.sides} sides ([ and ] change it).`,
-      dim: 'Click a line, circle or arc to size it. Click two lines for the angle between them.',
+      dim: 'Click a line, circle or arc to size it, or two things (points, lines, circles, part edges) for the distance or angle between them.',
       trim: 'Click the piece of a line, arc or circle to cut away (back to where it crosses something).',
       fillet: 'Click a corner where two lines meet, then type the radius.',
       mirror: this.mirrorAxis ? 'Click what to mirror. Esc when done.' : 'Click the line to mirror about.',
@@ -1032,6 +1105,7 @@ export class Sketcher {
     }
     if (final) this.analyze();
     this.render();
+    if (final) this.record();
     this.cb.onChange(structuredClone(this.ents), structuredClone(this.cons), final);
   }
 
@@ -1074,7 +1148,7 @@ export class Sketcher {
       // Onshape's rule: blue while an entity can still move, black once constraints and dimensions fix it
       const defined = !this.dof.free.has(e.id);
       const base = this.conflict.entities.has(e.id) ? SKETCH_COLORS.conflict : defined ? SKETCH_COLORS.defined : e.construction ? SKETCH_COLORS.construction : SKETCH_COLORS.sketch;
-      const sel = this.selected.has(e.id) || this.dimFirst === e.id, hov = this.hover === e.id;
+      const sel = this.selected.has(e.id) || (!!this.dimFirst && 'e' in this.dimFirst && this.dimFirst.e === e.id), hov = this.hover === e.id;
       if (sel || hov) {
         // a soft wide halo under the line makes selection and preselection easy to see
         const halo = entityLine({ ...e, construction: undefined }, sel ? SKETCH_COLORS.select : SKETCH_COLORS.hover, false, sel ? 8 : 6);
@@ -1125,6 +1199,7 @@ export class Sketcher {
       if (v) hot.push(v.p);
     }
     if (this.drawState) hot.push(this.drawState.from);
+    if (this.dimFirst && 'r' in this.dimFirst) { const p = point(this.ents, this.dimFirst.r); if (p) hot.push(p); }
     for (const k of this.selPts) { const i = k.lastIndexOf(':'); const p = point(this.ents, { e: k.slice(0, i), k: k.slice(i + 1) }); if (p) hot.push(p); }
     pts(hot, SKETCH_COLORS.select, 11);
     this.renderLabels();
@@ -1151,7 +1226,6 @@ export class Sketcher {
 
   /** Dimension drawing in sketch coordinates: text point, line segments and arrow tips (tip, outward direction). */
   private dimGeometry(e: SketchEntity) {
-    const px = this.viewer.pixelSize();
     const segs: [Vec2, Vec2][] = [];
     const arrows: { tip: Vec2; dir: Vec2 }[] = [];
     const add = (p: Vec2, v: Vec2, k: number): Vec2 => [p[0] + v[0] * k, p[1] + v[1] * k];
@@ -1172,13 +1246,21 @@ export class Sketcher {
       return { text: T, segs, arrows };
     }
     if (e.t !== 'line' || !e.d) return null;
-    const [a, b] = e.p!;
+    return this.spanGeometry(e.p![0], e.p![1], e.dMode, e.dAt ?? this.defaultDimAt(e));
+  }
+
+  /** A length dimension between two points: straight, or only its horizontal or vertical extent. */
+  private spanGeometry(a: Vec2, b: Vec2, mode: 'aligned' | 'h' | 'v' | undefined, at: Vec2) {
+    const px = this.viewer.pixelSize();
+    const segs: [Vec2, Vec2][] = [];
+    const arrows: { tip: Vec2; dir: Vec2 }[] = [];
+    const add = (p: Vec2, v: Vec2, k: number): Vec2 => [p[0] + v[0] * k, p[1] + v[1] * k];
+    const unit = (v: Vec2): Vec2 => { const l = Math.hypot(v[0], v[1]) || 1; return [v[0] / l, v[1] / l]; };
     const mid: Vec2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-    const at = e.dAt ?? this.defaultDimAt(e);
     const T = add(mid, at, 1);
     let A: Vec2, B: Vec2, text: Vec2;
-    if (e.dMode === 'h') { A = [a[0], T[1]]; B = [b[0], T[1]]; text = T; }
-    else if (e.dMode === 'v') { A = [T[0], a[1]]; B = [T[0], b[1]]; text = T; }
+    if (mode === 'h') { A = [a[0], T[1]]; B = [b[0], T[1]]; text = T; }
+    else if (mode === 'v') { A = [T[0], a[1]]; B = [T[0], b[1]]; text = T; }
     else {
       const u = unit([b[0] - a[0], b[1] - a[1]]), n: Vec2 = [-u[1], u[0]];
       const o = at[0] * n[0] + at[1] * n[1];
@@ -1205,7 +1287,7 @@ export class Sketcher {
     const px = this.viewer.pixelSize();
     const lines: number[] = [];
     const tris: number[] = [];
-    const geoms = [...this.ents.map((e) => this.dimGeometry(e)), ...this.cons.map((c) => (c.t === 'angle' ? this.angleGeometry(c) : null))];
+    const geoms = [...this.ents.map((e) => this.dimGeometry(e)), ...this.cons.map((c) => (c.t === 'angle' ? this.angleGeometry(c) : c.t === 'distance' ? this.distanceGeometry(c) : null)), this.dimPlace && this.distanceGeometry(this.dimPlace)];
     for (const g of geoms) {
       if (!g) continue;
       for (const [p, q] of g.segs) lines.push(p[0], p[1], 0.02, q[0], q[1], 0.02);
@@ -1304,11 +1386,26 @@ export class Sketcher {
       this.layer.appendChild(b);
       this.labels.push({ el: b, at: g.text, dx: 0, dy: 0 });
     }
+    for (const c of this.dimPlace ? [...this.cons, this.dimPlace] : this.cons) {
+      if (c.t !== 'distance') continue;
+      const g = this.distanceGeometry(c);
+      if (!g) continue;
+      const b = document.createElement('button');
+      b.className = 'sk-dim' + (this.conflict.items.includes(c.id) ? ' bad' : '');
+      b.textContent = dimText(c.v);
+      if (c === this.dimPlace) b.style.pointerEvents = 'none';
+      else {
+        b.title = 'Drag to place, click to edit';
+        b.addEventListener('pointerdown', (ev) => this.startDistanceDrag(c, ev));
+      }
+      this.layer.appendChild(b);
+      this.labels.push({ el: b, at: g.text, dx: 0, dy: 0 });
+    }
     // constraint glyphs (coincident points show as shared nodes instead); can be hidden from the banner
     const stack = new Map<string, number>();
     const drawn = new Set<string>();
     for (const c of this.showConstraints ? this.cons : []) {
-      if (c.t === 'coincident' || c.t === 'angle') continue;
+      if (c.t === 'coincident' || c.t === 'angle' || c.t === 'distance') continue;
       let at: Vec2 | null = null, dx = 0, dy = 0;
       if (c.t === 'equal' || c.t === 'tangent') {
         // one icon on each of the two entities
@@ -1418,14 +1515,13 @@ export class Sketcher {
     ed.append(row);
     const x = anchor ? anchor.clientX - r.left + 10 : host.clientWidth / 2 - 100;
     const y = anchor ? anchor.clientY - r.top + 10 : 60;
-    ed.style.left = Math.max(4, Math.min(x, host.clientWidth - 210)) + 'px';
+    ed.style.left = Math.max(4, Math.min(x, host.clientWidth - 226)) + 'px';
     ed.style.top = Math.max(4, Math.min(y, host.clientHeight - 180)) + 'px';
     ed.addEventListener('pointerdown', (k) => k.stopPropagation());
     host.append(ed);
     this.dimEditor = ed;
     const inputs = [...ed.querySelectorAll('input')];
-    inputs[0]?.focus();
-    inputs[0]?.select();
+    focusField(inputs[0]);
     const close = () => { ed.remove(); this.dimEditor = null; };
     const apply = () => {
       const v: Record<string, number> = {};
@@ -1468,9 +1564,8 @@ export class Sketcher {
     if (l) (l.material as THREE.LineBasicMaterial).color.setHex(VIEW_COLORS.hover);
   }
 
-  private useEdge(ev: { clientX: number; clientY: number }) {
-    const l = this.pickModelEdge(ev);
-    if (!l) { this.cb.onHint('Click a model edge to bring it into the sketch.'); return; }
+  /** A model edge as a sketch entity linked to it, or null when it is seen end-on. */
+  private projectModelEdge(l: THREE.LineSegments): SketchEntity | null {
     l.updateWorldMatrix(true, false);
     const inv = this.plane.clone().invert();
     const pos = l.geometry.getAttribute('position');
@@ -1484,10 +1579,178 @@ export class Sketcher {
       if (!last || dist(last, p) > 1e-6) pts.push(p);
     }
     const ent = ops.projectEdge(pts, l.userData.bodyId !== undefined ? { b: l.userData.bodyId as string, e: l.userData.edgeIndex as number } : undefined);
+    return ent ?? null;
+  }
+
+  private useEdge(ev: { clientX: number; clientY: number }) {
+    const l = this.pickModelEdge(ev);
+    if (!l) { this.cb.onHint('Click a model edge to bring it into the sketch.'); return; }
+    const ent = this.projectModelEdge(l);
     if (!ent) { this.cb.onHint('That edge is seen end-on from this plane, so there is nothing to project.'); return; }
     this.ents.push(ent);
     this.selected = new Set([ent.id]);
     this.changed(true);
+  }
+
+  // ---------- distance dimensions ----------
+  /** Point (origin included), else line, circle or arc under the pointer, for the dimension tool. */
+  private pickDim(raw: Vec2): DimPick | null {
+    const v = this.pickVertex(raw);
+    if (v) return { r: v.r };
+    if (dist(raw, [0, 0]) < this.viewer.pixelSize() * 8) return { r: ORIGIN };
+    const e = this.pickEntity(raw);
+    return e && e.t !== 'rect' && e.t !== 'spline' ? { e: e.id } : null;
+  }
+
+  private pickDimension(raw: Vec2, ev: PointerEvent) {
+    if (this.dimPlace) {
+      // third click: where the dimension goes
+      const c = this.dimPlace;
+      this.aimDistance(c, raw);
+      this.dimPlace = null;
+      this.cons.push(c);
+      this.changed(true);
+      this.hint();
+      this.openDistanceEditor(c, ev);
+      return;
+    }
+    const first = this.dimFirst;
+    let pick = this.pickDim(raw);
+    if (!first) {
+      this.dimFirst = pick;
+      if (pick) this.cb.onHint('Click a second thing for the distance or angle between them' + ('e' in pick ? ', or empty space for its own size.' : '.'));
+      return;
+    }
+    if (!pick) {
+      // an edge of the part: bring it in as a linked construction line and measure to that
+      const edge = this.pickModelEdge(ev);
+      const id = edge && this.useForDimension(edge);
+      if (id) pick = { e: id };
+    }
+    this.paintEdge(null);
+    const ent = (p: DimPick) => ('e' in p ? this.ents.find((x) => x.id === p.e) : undefined);
+    const e1 = ent(first);
+    this.dimFirst = null;
+    this.hint();
+    if (!pick || JSON.stringify(pick) === JSON.stringify(first)) {
+      if (e1) this.openDimEditor(e1, ev);
+      else { this.dimFirst = first; this.cb.onHint('Click a second point, line or circle to measure to.'); }
+      return;
+    }
+    const e2 = ent(pick);
+    if (e1?.t === 'line' && e2?.t === 'line') {
+      const u = ops.dirOf(e1), w = ops.dirOf(e2);
+      if (Math.abs(u[0] * w[1] - u[1] * w[0]) > 1e-4) { this.addAngle(e1, e2, raw, ev); return; }
+      this.startDistance({ e: e1.id, f: e2.id }, raw);
+      return;
+    }
+    // circles and arcs measure from their centre
+    const pt = (p: DimPick, e?: SketchEntity): PtRef | null => ('r' in p ? p.r : e && e.t !== 'line' ? { e: e.id, k: 'c' } : null);
+    const p1 = pt(first, e1), p2 = pt(pick, e2);
+    if (p1 && p2) {
+      const own = p1.e === p2.e && this.ents.find((x) => x.id === p1.e);
+      if (own && own.t === 'line') this.openDimEditor(own, ev);
+      else this.startDistance({ a: p1, b: p2 }, raw);
+    } else {
+      const a = p1 ?? p2, line = e1?.t === 'line' ? e1 : e2;
+      if (!a || !line) return;
+      if (a.e === line.id) this.openDimEditor(line, ev);
+      else this.startDistance({ a, e: line.id }, raw);
+    }
+  }
+
+  private startDistance(on: Pick<DistanceDim, 'a' | 'b' | 'e' | 'f'>, raw: Vec2) {
+    const m = measureDistance(this.ents, on);
+    if (!m || m.v < 1e-6) { this.cb.onHint('Those two touch, so there is no distance to dimension.'); return; }
+    this.dimPlace = { id: ops.uid(), t: 'distance', ...on, ...m };
+    this.aimDistance(this.dimPlace, raw);
+    this.cb.onHint(on.b ? 'Click where the dimension goes: above or below for the horizontal distance, beside for the vertical, near the middle for the straight one.' : 'Click where the dimension goes.');
+  }
+
+  /** Put a distance's text at `raw`. Between two points that also picks straight, horizontal or vertical, measured as it is now. */
+  private aimDistance(c: DistanceDim, raw: Vec2) {
+    const span = distanceSpan(this.ents, c);
+    if (!span) return;
+    const [a, b] = span;
+    c.at = [raw[0] - (a[0] + b[0]) / 2, raw[1] - (a[1] + b[1]) / 2];
+    if (!c.b) return;
+    const dx = Math.abs(b[0] - a[0]), dy = Math.abs(b[1] - a[1]);
+    let dir: 'h' | 'v' | undefined;
+    if (dx > 1e-6 && dy > 1e-6) {
+      const inX = raw[0] > Math.min(a[0], b[0]) && raw[0] < Math.max(a[0], b[0]);
+      const inY = raw[1] > Math.min(a[1], b[1]) && raw[1] < Math.max(a[1], b[1]);
+      if (inX && !inY) dir = 'h';
+      else if (inY && !inX) dir = 'v';
+    }
+    if (dir === c.dir) return;
+    if (dir) c.dir = dir;
+    else delete c.dir;
+    Object.assign(c, measureDistance(this.ents, c));
+  }
+
+  private distanceGeometry(c: DistanceDim) {
+    const span = distanceSpan(this.ents, c);
+    if (!span) return null;
+    const [a, b] = span;
+    const g = this.spanGeometry(a, b, c.dir, c.at ?? [0, 0]);
+    // measured to a line past its end: carry the line on to where the dimension meets it
+    const l = c.e && this.ents.find((x) => x.id === c.e);
+    if (l && l.t === 'line') {
+      const [p, q] = l.p!, L = dist(p, q) || 1;
+      const t = ((b[0] - p[0]) * (q[0] - p[0]) + (b[1] - p[1]) * (q[1] - p[1])) / (L * L);
+      if (t < 0) g.segs.push([p, b]);
+      else if (t > 1) g.segs.push([q, b]);
+    }
+    return g;
+  }
+
+  /** A part edge as a linked construction line or circle in the sketch, made once. */
+  private useForDimension(l: THREE.LineSegments): string | null {
+    const b = l.userData.bodyId as string, e = l.userData.edgeIndex as number;
+    const have = this.ents.find((x) => x.src?.b === b && x.src.e === e);
+    if (have) return have.t === 'spline' ? null : have.id;
+    const ent = this.projectModelEdge(l);
+    if (!ent || ent.t === 'spline') return null;
+    ent.construction = true;
+    this.ents.push(ent);
+    this.changed(true);
+    return ent.id;
+  }
+
+  private startDistanceDrag(c: DistanceDim, down: PointerEvent) {
+    if (down.button !== 0) return;
+    down.stopPropagation();
+    down.preventDefault();
+    let moved = false;
+    const onMove = (ev: PointerEvent) => {
+      if (!moved && Math.hypot(ev.clientX - down.clientX, ev.clientY - down.clientY) < 3) return;
+      moved = true;
+      const raw = this.local(ev);
+      if (!raw) return;
+      this.aimDistance(c, raw);
+      this.render();
+      this.cb.onChange(structuredClone(this.ents), structuredClone(this.cons), false);
+    };
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (moved) this.changed(true);
+      else this.openDistanceEditor(c, ev);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
+
+  private openDistanceEditor(c: DistanceDim, ev: { clientX: number; clientY: number }) {
+    this.openForm(ev, c.dir === 'h' ? 'Horizontal distance' : c.dir === 'v' ? 'Vertical distance' : 'Distance', [['v', 'Distance', c.v, true]], (v) => {
+      if (!(v.v > 0)) { this.cb.onHint('A distance must be more than zero.'); return; }
+      c.v = v.v;
+      solve(this.ents, this.cons);
+      this.changed(true);
+    }, undefined, () => {
+      this.cons = this.cons.filter((x) => x !== c);
+      this.changed(true);
+    });
   }
 
   // ---------- angle dimensions ----------
@@ -1656,15 +1919,14 @@ export class Sketcher {
     rm.textContent = 'Remove';
     row.append(ok, rm);
     ed.append(row);
-    ed.style.left = Math.min(ev.clientX - r.left + 10, host.clientWidth - 210) + 'px';
+    ed.style.left = Math.min(ev.clientX - r.left + 10, host.clientWidth - 226) + 'px';
     ed.style.top = Math.min(ev.clientY - r.top + 10, host.clientHeight - 150) + 'px';
     ed.addEventListener('pointerdown', (k) => k.stopPropagation());
     host.append(ed);
     this.dimEditor = ed;
     const inputs = [...ed.querySelectorAll('input')];
     const first = (which && inputs.find((i) => i.dataset.k === which)) || inputs[0];
-    first.focus();
-    first.select();
+    focusField(first);
     const close = () => { ed.remove(); this.dimEditor = null; };
     const apply = () => {
       for (const inp of inputs) {

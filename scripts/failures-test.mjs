@@ -45,8 +45,8 @@ check(backTop >= 0 && stepEdge >= 0, `found edges (back top ${backTop}, step ${s
   check(!st.ok && st.cause?.edges?.[0]?.e === stepEdge && /Chamfer fails on this edge/.test(st.error), 'chamfer names its edge');
 }
 
-// 3. an outward shell on a box rounded all over with 1 mm fillets: OpenCascade fails at 2 mm.
-//    The rounds are blamed, a thinner wall and shelling inward are offered.
+// 3. an inward shell on a box rounded all over with 1 mm fillets: OpenCascade fails at 2 mm.
+//    The rounds are blamed, a thinner wall and shelling outward are offered.
 {
   const box = [plate[0], { ...plate[1], depth: 20 }];
   const sb = rebuild(box).bodies[0].shape;
@@ -54,14 +54,14 @@ check(backTop >= 0 && stepEdge >= 0, `found edges (back top ${backTop}, step ${s
   const fv = { id: 'fv', type: 'fillet', name: 'Rounds', radius: 1, edges: upper.map((e) => ({ b: 'ex1', e })) };
   const sf = rebuild([...box, fv]).bodies[0].shape;
   const bottom = faceWhere(sf, (c, f) => f.geomType === 'PLANE' && near(c[2], 0));
-  const sh = { id: 'sh', type: 'shell', name: 'Shell 1', thickness: 2, outward: true, faces: [{ b: 'ex1', f: bottom }] };
+  const sh = { id: 'sh', type: 'shell', name: 'Shell 1', thickness: 2, side: 'in', faces: [{ b: 'ex1', f: bottom }] };
   const st = rebuild([...box, fv, sh]).status.sh;
   console.log('     ' + st.error);
   const rounds = st.cause?.faces?.filter((x) => near(x.r, 1, 1e-3)).length;
   check(!st.ok && rounds === 12, `shell blames the 12 rounded faces (${rounds})`);
   check(st.cause.max > 0 && st.cause.max < 2, `...finds a wall that works (${st.cause.max} mm)`);
   check(rebuild([...box, fv, { ...sh, thickness: st.cause.max }]).status.sh.ok, '...which really builds');
-  check(st.cause.flip && rebuild([...box, fv, { ...sh, outward: false }]).status.sh.ok, '...and offers shelling inward, which builds');
+  check(st.cause.flip && rebuild([...box, fv, { ...sh, side: 'out' }]).status.sh.ok, '...and offers shelling outward, which builds');
 }
 
 console.log(failed ? `\n${failed} failed` : '\nall passed');

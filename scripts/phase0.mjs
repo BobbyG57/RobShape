@@ -93,7 +93,7 @@ const botF = faceIdx(part.shape, (f, n) => n.z < -0.99).sort((a, b) => a.f.cente
 let shell = null;
 for (const [where, fc] of [['top', topF], ['bottom', botF]]) for (const t of [1, 0.5]) for (const outward of [false, true]) {
   if (shell || !fc) continue;
-  const s = { id: 'sh', type: 'shell', name: `Shell ${t} mm ${outward ? 'outward' : 'inward'} (${where} face removed)`, thickness: t, outward, faces: [{ b: P, f: fc.i }] };
+  const s = { id: 'sh', type: 'shell', name: `Shell ${t} mm ${outward ? 'outward' : 'inward'} (${where} face removed)`, thickness: t, side: outward ? 'out' : 'in', faces: [{ b: P, f: fc.i }] };
   if (run(s.name, [s])) shell = s;
 }
 const xyz = (v) => v && { x: v.x, y: v.y, z: v.z };

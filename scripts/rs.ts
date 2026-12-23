@@ -170,7 +170,7 @@ async function run(path: string, id: string, json: string | undefined) {
   }
   // names like "Part 1" only exist after a build, so build first when the inputs name parts
   const parts: PartName[] = [];
-  if (/"(part|b|targets|tools)"\s*:/.test(json ?? '')) {
+  if (/"(part|b|targets|tools|scope)"\s*:/.test(json ?? '')) {
     for (const ps of f.doc.tabs.filter((t): t is PartStudio => t.kind === 'partStudio')) {
       const r = await build(f, ps);
       for (const b of r.bodies) {

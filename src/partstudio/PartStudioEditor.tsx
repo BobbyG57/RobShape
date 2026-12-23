@@ -21,7 +21,8 @@ import {
 import type { PlaneName, Viewer } from '../viewer/Viewer';
 import { COLORS } from '../viewer/Viewer';
 import { buildPartObject, faceGeometry, faceOfTriangle } from '../viewer/meshObject';
-import { getUnits, inUnits, niceDefault, showLength, useUnits } from '../model/units';
+import { getUnits, inUnits, niceDefault, showLength, useUnits, useVarScope } from '../model/units';
+import { refreshFeature } from '../model/variables';
 import { DialogFrame, LengthField, NumberField, Segmented, Toolbar, type ToolDef } from '../ui/Toolbar';
 import { ContextMenu, useContextMenu, type MenuItem } from '../ui/ContextMenu';
 import { icons, type IconName } from '../components/icons';
@@ -584,6 +585,16 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     setEditing({ draft: structuredClone(ps.features[index]), isNew: false, index });
   };
 
+  // a variable changed while a feature is open: its preview follows (an open sketch catches up when it is finished)
+  const varScope = useVarScope();
+  useEffect(() => {
+    setEditing((e) => {
+      if (!e || e.draft.type === 'sketch') return e;
+      const draft = refreshFeature(e.draft, varScope);
+      return draft === e.draft ? e : { ...e, draft };
+    });
+  }, [varScope]);
+
   const setDraft = (fn: (d: Feature) => Feature) => setEditing((e) => (e ? { ...e, draft: fn(e.draft) } : e));
 
   const accept = useCallback(() => {
@@ -1111,7 +1122,20 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
 
   let dialog: React.ReactNode = null;
   if (editing && draft) {
-    const upd = (patch: Partial<Feature>) => setDraft((d) => ({ ...d, ...patch }) as Feature);
+    const upd = (patch: Partial<Feature>) =>
+      setDraft((d) => {
+        // a value set by hand (or by a quick fix) lets go of the formula it had
+        const { exprs, ...rest } = d;
+        const left = Object.fromEntries(Object.entries({ ...exprs, ...patch.exprs }).filter(([k]) => !(k in patch) || patch.exprs?.[k]));
+        return { ...rest, ...patch, exprs: Object.keys(left).length ? left : undefined } as Feature;
+      });
+    /** value, formula and change handler of a number field of this feature */
+    const num = (k: string, fallback = 0) => ({
+      value: ((draft as unknown as Record<string, number>)[k] ?? fallback),
+      expr: draft.exprs?.[k],
+      linkable: true,
+      onChange: (v: number, expr?: string) => upd({ [k]: v, ...(expr ? { exprs: { [k]: expr } } : {}) } as Partial<Feature>),
+    });
     let body: React.ReactNode = null;
     let canOk = true;
     switch (draft.type) {
@@ -1132,7 +1156,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
               <span>Sketch plane</span>
               <span className="v">{pick ? 'Select a plane or flat face in the view' : label}</span>
             </button>
-            {!pick && !draft.planeRef && !draft.face && <LengthField label="Offset from plane" value={draft.offset} onChange={(v) => upd({ offset: v })} />}
+            {!pick && !draft.planeRef && !draft.face && <LengthField label="Offset from plane" {...num('offset')} />}
             {!pick && (
               <div className="fd-note">
                 {draft.ents.length} {draft.ents.length === 1 ? 'entity' : 'entities'}, {(draft.cons ?? []).length} constraints. Closed loops become regions; construction lines (Q) are ignored.
@@ -1163,7 +1187,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
             </label>
             {draft.type === 'extrude' ? (
               <>
-                <LengthField label="Depth" value={draft.depth} onChange={(v) => upd({ depth: v })} />
+                <LengthField label="Depth" {...num('depth')} />
                 <label className="fd-check"><input type="checkbox" checked={!!draft.symmetric} onChange={(e) => upd({ symmetric: e.target.checked })} /> Symmetric</label>
                 {!draft.symmetric && <label className="fd-check"><input type="checkbox" checked={!!draft.flip} onChange={(e) => upd({ flip: e.target.checked })} /> Opposite direction</label>}
               </>
@@ -1179,7 +1203,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
                     ))}
                   </select>
                 </label>
-                <NumberField label="Angle" unit="deg" value={draft.angle} onChange={(v) => upd({ angle: v })} />
+                <NumberField label="Angle" unit="deg" {...num('angle')} />
               </>
             )}
           </>
@@ -1192,7 +1216,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
         body = (
           <>
             <div className="fd-selection">{draft.edges.length ? `${draft.edges.length} edge${draft.edges.length > 1 ? 's' : ''} selected` : 'Click edges in the view'}</div>
-            <LengthField label={draft.type === 'fillet' ? 'Radius' : 'Distance'} min={0} value={draft.radius} onChange={(v) => upd({ radius: v })} />
+            <LengthField label={draft.type === 'fillet' ? 'Radius' : 'Distance'} min={0} {...num('radius')} />
             {draft.edges.length > 0 && <button className="link-btn" onClick={() => upd({ edges: [] })}>Clear selection</button>}
           </>
         );
@@ -1202,7 +1226,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
         body = (
           <>
             <div className="fd-selection">{draft.faces.length ? `${draft.faces.length} face${draft.faces.length > 1 ? 's' : ''} to remove` : 'Click faces to remove'}</div>
-            <LengthField label="Thickness" min={0} value={draft.thickness} onChange={(v) => upd({ thickness: v })} />
+            <LengthField label="Thickness" min={0} {...num('thickness')} />
             <label className="fd-check"><input type="checkbox" checked={!!draft.outward} onChange={(e) => upd({ outward: e.target.checked })} /> Thicken outward</label>
           </>
         );
@@ -1214,7 +1238,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
           <>
             <Segmented value={draft.mode} options={[['offset', 'Offset'], ['translate', 'Translate']]} onChange={(mode) => upd({ mode })} />
             <div className="fd-selection">{draft.faces.length ? `${draft.faces.length} face${draft.faces.length > 1 ? 's' : ''}` : 'Click flat faces, or round holes and bosses'}</div>
-            <LengthField label="Distance" value={draft.distance} onChange={(v) => upd({ distance: v })} />
+            <LengthField label="Distance" {...num('distance')} />
             {draft.mode === 'translate' ? (
               <>
                 <Segmented value={draft.dir ?? 'normal'} options={dirs} onChange={(dir) => upd({ dir })} />
@@ -1318,7 +1342,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
               <span>Faces to taper</span>
               <span className="v">{draft.faces.length ? `${draft.faces.length} face${draft.faces.length > 1 ? 's' : ''}` : 'Click the side faces in the view'}</span>
             </button>
-            <NumberField label="Angle" unit="deg" min={0} value={draft.angle} onChange={(v) => upd({ angle: v })} />
+            <NumberField label="Angle" unit="deg" min={0} {...num('angle')} />
             <div className="fd-field">
               <span>Keep size at</span>
               {draft.neutral ? (
@@ -1370,13 +1394,13 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
             </label>
             <Segmented value={draft.mode} options={[['pitch', 'Height + pitch'], ['turns', 'Height + turns']]} onChange={(mode) => upd({ mode })} />
             {r.face && <label className="fd-check"><input type="checkbox" checked={!!draft.fitHeight} onChange={(e) => upd({ fitHeight: e.target.checked })} /> Full length of the face</label>}
-            {!(r.face && draft.fitHeight) && <LengthField label="Height" min={0} value={draft.height} onChange={(v) => upd({ height: v })} />}
+            {!(r.face && draft.fitHeight) && <LengthField label="Height" min={0} {...num('height')} />}
             {draft.mode === 'pitch' ? (
-              <LengthField label="Pitch" min={0} value={draft.pitch} onChange={(v) => upd({ pitch: v })} />
+              <LengthField label="Pitch" min={0} {...num('pitch')} />
             ) : (
-              <NumberField label="Turns" unit="" min={0} value={draft.turns} onChange={(v) => upd({ turns: v })} />
+              <NumberField label="Turns" unit="" min={0} {...num('turns')} />
             )}
-            <NumberField label="Start angle" unit="deg" value={draft.startAngle ?? 0} onChange={(v) => upd({ startAngle: v })} />
+            <NumberField label="Start angle" unit="deg" {...num('startAngle')} />
             <label className="fd-check"><input type="checkbox" checked={!!draft.flip} onChange={(e) => upd({ flip: e.target.checked })} /> Opposite direction</label>
             <label className="fd-check"><input type="checkbox" checked={!!draft.leftHand} onChange={(e) => upd({ leftHand: e.target.checked })} /> Left-handed (counter-clockwise)</label>
             {!(r.face && draft.fitHeight) && isFinite(turns) && <div className="fd-note">{+turns.toFixed(2)} turns. Use it as a Sweep path for springs and threads.</div>}
@@ -1394,7 +1418,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
                 {(['XY', 'XZ', 'YZ'] as PlaneId[]).map((p) => <option key={p} value={p}>{PLANE_LABEL[p]}</option>)}
               </select>
             </label>
-            <LengthField label="Distance" value={draft.offset} onChange={(v) => upd({ offset: v })} />
+            <LengthField label="Distance" {...num('offset')} />
           </>
         );
         break;

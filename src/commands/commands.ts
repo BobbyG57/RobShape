@@ -5,7 +5,8 @@
  * of inputs and one behaviour everywhere.
  *
  * A command never touches the screen or the geometry kernel: run(doc, args) returns the changed
- * document. Lengths are mm, or a string with a unit ("1/2 in", "3'-6\"", "25 mm"). Tabs, features and
+ * document. Lengths are mm, or a string with a unit ("1/2 in", "3'-6\"", "25 mm") or a formula with the
+ * document's variables ("#width / 2"), which keeps following them. Tabs, features and
  * parts can be named by id or by their visible name. Face and edge picks are {part, face} / {part, edge}
  * indices as `rs inspect` lists them; the kernel signs them on the next rebuild (kernel/refs.js).
  *
@@ -25,9 +26,11 @@ import {
   type SketchConstraint,
   type SketchEntity,
   type Tab,
+  type Variable,
   type Vec2,
 } from '../model/document';
-import { MM_PER, parseLength, parseNumber, type LengthUnit } from '../model/units';
+import { badVarName, getVarScope, MM_PER, parseInput, setVarScope, type LengthUnit, type VarScope } from '../model/units';
+import { deleteVariable, evaluateVariables, refreshVariables, renameVariable } from '../model/variables';
 import { rectLines } from '../partstudio/solver';
 
 export type ParamType = 'string' | 'number' | 'length' | 'angle' | 'boolean' | 'enum' | 'json';
@@ -66,20 +69,23 @@ const fail = (msg: string): never => { throw new CommandError(msg); };
 // ---------- argument helpers ----------
 const norm = (s: string) => s.trim().toLowerCase();
 
-function length(v: unknown, units: LengthUnit, what: string): number {
+/** Formulas read by length() and num() while a command builds one feature, by field; kept in its exprs. */
+let formulas: Record<string, string> = {};
+/** `field`: where the value is stored, when it can follow variables ("#width / 2"). */
+function read(v: unknown, kind: 'length' | 'number', units: LengthUnit, what: string, field: string | null): number {
   if (typeof v === 'number' && isFinite(v)) return v;
-  if (typeof v === 'string') {
-    // a bare number in a string is mm here (the JSON interface is mm); "2 in" etc. convert
-    const mm = /^\s*-?[\d.]+\s*$/.test(v) ? Number(v) : parseLength(v, units === 'mm' ? 'mm' : units);
-    if (isFinite(mm)) return mm;
+  if (typeof v !== 'string') return fail(`${what}: not a ${kind} (${JSON.stringify(v)})${kind === 'length' ? '. Use mm, or a string like "1/2 in".' : ''}`);
+  // a bare number in a string is mm here (the JSON interface is mm); "2 in" etc. convert
+  const r = parseInput(v, kind, /^\s*-?[\d.]+\s*$/.test(v) ? 'mm' : units);
+  if (r.error !== undefined) return fail(`${what}: ${r.error} (${JSON.stringify(v)})${kind === 'length' ? '. Use mm, or a string like "1/2 in".' : ''}`);
+  if (r.expr) {
+    if (!field) fail(`${what} can't follow a variable. Give a value`);
+    formulas[field!] = r.expr;
   }
-  return fail(`${what}: not a length (${JSON.stringify(v)}). Use mm, or a string like "1/2 in".`);
+  return +r.value.toFixed(6);
 }
-function num(v: unknown, what: string): number {
-  if (typeof v === 'number' && isFinite(v)) return v;
-  if (typeof v === 'string' && isFinite(parseNumber(v))) return parseNumber(v);
-  return fail(`${what}: not a number (${JSON.stringify(v)})`);
-}
+const length = (v: unknown, units: LengthUnit, what: string, field: string | null = what) => read(v, 'length', units, what, field);
+const num = (v: unknown, what: string) => read(v, 'number', 'mm', what, what);
 
 /** A tab by id or name (any case); `kind` limits it; with no name, the only (or first) tab of that kind. */
 export function findTab<K extends Tab['kind']>(doc: RsDocument, ref: unknown, kind: K): Extract<Tab, { kind: K }> {
@@ -142,13 +148,24 @@ const PLANES: Record<string, 'XY' | 'XZ' | 'YZ'> = { top: 'XY', xy: 'XY', front:
 /**
  * Sketch entities from a compact list. Lengths in each entity are mm (or unit strings):
  *   {t:'line', p:[[x,y],[x,y]]}  {t:'circle', c:[x,y], r}  {t:'arc', c, p:[start,end]} (counter-clockwise)
- *   {t:'rect', p:[[x,y],[x,y]]} (two corners: four constrained lines)  {t:'spline', pts:[...]}
+ *   {t:'rect', p:[[x,y],[x,y]]} (two corners: four constrained lines), or p:[corner] with w and h
+ *   {t:'spline', pts:[...]}
+ *   a circle's d and a rect's w and h can be formulas with variables ("#width / 2")
  *   construction: true on any of them.
  */
 function sketchEntities(v: unknown, units: LengthUnit): { ents: SketchEntity[]; cons: SketchConstraint[] } {
   const ents: SketchEntity[] = [];
   const cons: SketchConstraint[] = [];
-  const L = (x: unknown) => length(x, units, 'sketch');
+  const L = (x: unknown) => length(x, units, 'A sketch point or size', null);
+  /** a driving dimension (d or dd), which can follow variables */
+  const dim = (key: 'd' | 'dd', v: unknown) => {
+    formulas = {};
+    const value = length(v, units, 'dimension', key);
+    const exprs = formulas;
+    formulas = {};
+    if (!(value > 0)) fail('A dimension must be more than zero');
+    return { [key]: value, ...(exprs[key] ? { exprs } : {}) } as { d: number; dd: number; exprs?: Record<string, string> };
+  };
   const pt = (p: unknown): Vec2 => (Array.isArray(p) && p.length === 2 ? [L(p[0]), L(p[1])] : fail(`Not a point: ${JSON.stringify(p)}`));
   for (const raw of list(v)) {
     const e = (raw ?? {}) as Record<string, unknown>;
@@ -156,8 +173,14 @@ function sketchEntities(v: unknown, units: LengthUnit): { ents: SketchEntity[]; 
     const id = typeof e.id === 'string' ? e.id : uid('e');
     switch (e.t) {
       case 'rect': {
-        const [a, b] = list(e.p).map(pt);
+        const [a, b0] = list(e.p).map(pt);
+        // {p:[corner], w, h}: width and height as dimensions, which can follow variables
+        const w = e.w != null ? dim('d', e.w) : null, h = e.h != null ? dim('d', e.h) : null;
+        if (!b0 && !(w && h)) fail('A rect needs two corners, or one corner with w and h');
+        const b: Vec2 = [w ? a[0] + w.d : b0[0], h ? a[1] + h.d : b0[1]];
         const r = rectLines(a, b, () => uid('e'), !!e.construction);
+        if (w) Object.assign(r.ents[0], w);
+        if (h) Object.assign(r.ents[1], h);
         ents.push(...r.ents);
         cons.push(...r.cons);
         break;
@@ -166,7 +189,11 @@ function sketchEntities(v: unknown, units: LengthUnit): { ents: SketchEntity[]; 
         ents.push({ id, t: 'line', p: [pt(list(e.p)[0]), pt(list(e.p)[1])], ...construction });
         break;
       case 'circle':
-        ents.push({ id, t: 'circle', c: pt(e.c), r: e.d != null ? L(e.d) / 2 : L(e.r), ...construction });
+        if (e.d != null) {
+          const d = dim('dd', e.d);
+          // a plain number only sizes the circle; a formula stays as its diameter dimension
+          ents.push({ id, t: 'circle', c: pt(e.c), r: d.dd / 2, ...(d.exprs ? d : {}), ...construction });
+        } else ents.push({ id, t: 'circle', c: pt(e.c), r: L(e.r), ...construction });
         break;
       case 'arc':
         ents.push({ id, t: 'arc', c: pt(e.c), p: [pt(list(e.p)[0]), pt(list(e.p)[1])], ...construction });
@@ -189,7 +216,9 @@ function addFeature(doc: RsDocument, args: AddOpts, type: FeatureType, build: (p
   const units = doc.units ?? 'mm';
   const label = FEATURE_TITLE[type];
   const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : nextName(label, ps.features.map((f) => f.name));
-  const f = { id: uid('f'), name, type, ...build(ps, units) } as unknown as Feature;
+  formulas = {};
+  const built = build(ps, units);
+  const f = { id: uid('f'), name, type, ...built, ...(Object.keys(formulas).length ? { exprs: formulas } : {}) } as unknown as Feature;
   let index = ps.rollback == null ? ps.features.length : ps.rollback;
   if (args.at != null) index = ps.features.indexOf(findFeature(ps, args.at));
   const features = [...ps.features];
@@ -229,7 +258,7 @@ const partCommands: Command[] = [
       { name: 'plane', type: 'string', doc: 'Top, Front or Right (also XY, XZ, YZ), or the name of a Plane feature' },
       { name: 'offset', type: 'length', doc: 'distance from a default plane' },
       { name: 'face', type: 'json', doc: '{part, face}: sketch on a flat face instead' },
-      { name: 'ents', type: 'json', required: true, doc: 'entities: {t:"line",p:[[x,y],[x,y]]}, {t:"rect",p:[corner,corner]}, {t:"circle",c:[x,y],r} or d, {t:"arc",c,p:[start,end]}, {t:"spline",pts}; construction:true' }],
+      { name: 'ents', type: 'json', required: true, doc: 'entities: {t:"line",p:[[x,y],[x,y]]}, {t:"rect",p:[corner,corner]} or p:[corner],w,h, {t:"circle",c:[x,y],r} or d, {t:"arc",c,p:[start,end]}, {t:"spline",pts}; construction:true' }],
     run: (doc, a) => addFeature(doc, a, 'sketch', (ps, u) => {
       const { ents, cons } = sketchEntities(a.ents, u);
       const out: Record<string, unknown> = { plane: 'XY', offset: a.offset != null ? length(a.offset, u, 'offset') : 0, ents, cons };
@@ -278,7 +307,7 @@ const partCommands: Command[] = [
     id: 'part.chamfer', title: 'Chamfer', group: 'part', icon: 'chamfer', aliases: ['bevel'],
     doc: 'Bevels edges by an equal distance.',
     params: [tabParam, nameParam, atParam, { name: 'edges', type: 'json', required: true, doc: '[{part, edge}]' }, { name: 'size', type: 'length', required: true, doc: 'distance' }],
-    run: (doc, a) => addFeature(doc, a, 'chamfer', (ps, u) => ({ edges: edgeRefs(ps, a.edges), radius: length(a.size ?? a.radius, u, 'size') })),
+    run: (doc, a) => addFeature(doc, a, 'chamfer', (ps, u) => ({ edges: edgeRefs(ps, a.edges), radius: length(a.size ?? a.radius, u, 'size', 'radius') })),
   },
   {
     id: 'part.draft', title: 'Draft', group: 'part', icon: 'draft', aliases: ['taper'],
@@ -362,14 +391,16 @@ const featureParam: ParamSpec = { name: 'feature', type: 'string', required: tru
 const editCommands: Command[] = [
   {
     id: 'part.edit', title: 'Edit feature', group: 'part', icon: 'edit', aliases: ['change', 'set'],
-    doc: 'Changes a feature\'s values: depth, radius, angle, op, flip... Lengths in mm or with a unit. Picks are replaced whole.',
+    doc: 'Changes a feature\'s values: depth, radius, angle, op, flip... Lengths in mm, with a unit, or as a formula with variables ("#width / 2"). Picks are replaced whole.',
     params: [tabParam, featureParam, { name: 'set', type: 'json', required: true, doc: 'values to change, e.g. {"depth": 25} or {"edges": [{part, edge}]}' }],
     run: (doc, a) => editFeatures(doc, a, (ps, f) => {
       const set = (a.set ?? {}) as Record<string, unknown>;
       const u = doc.units ?? 'mm';
       const out = { ...f } as Record<string, unknown>;
+      const exprs = { ...f.exprs };
       for (const [k, v] of Object.entries(set)) {
-        if (['id', 'type'].includes(k)) fail(`${k} cannot be changed`);
+        formulas = {};
+        if (['id', 'type', 'exprs'].includes(k)) fail(`${k} cannot be changed`);
         if (!(k in f) && !['flip', 'symmetric', 'outward', 'keepTools', 'neutral', 'name'].includes(k)) fail(`${f.name} has no "${k}"`);
         if (['depth', 'radius', 'thickness', 'distance', 'offset', 'height', 'pitch'].includes(k)) out[k] = length(v, u, k);
         else if (['angle'].includes(k)) out[k] = num(v, k);
@@ -379,7 +410,11 @@ const editCommands: Command[] = [
         else if (k === 'sketch') out[k] = sketchRef(ps, v);
         else if (k === 'ents') { const s = sketchEntities(v, u); out.ents = s.ents; out.cons = s.cons; }
         else out[k] = v;
+        // the new value's formula, or none when it is a plain value
+        if (k !== 'ents') { delete exprs[k]; Object.assign(exprs, formulas); }
       }
+      if (Object.keys(exprs).length) out.exprs = exprs;
+      else delete out.exprs;
       return out as unknown as Feature;
     }),
   },
@@ -464,6 +499,58 @@ const docCommands: Command[] = [
   },
 ];
 
+// ---------- variables ----------
+const findVariable = (doc: RsDocument, ref: unknown) => {
+  const r = String(ref ?? '').replace(/^#/, '');
+  return doc.variables?.find((v) => v.id === r || norm(v.name) === norm(r)) ?? fail(`No variable "${r}" (have: ${doc.variables?.map((v) => v.name).join(', ') || 'none'})`);
+};
+const goodName = (doc: RsDocument, raw: unknown, self?: Variable) => {
+  const name = String(raw ?? '').trim().replace(/^#/, '');
+  const why = badVarName(name);
+  if (why) fail(why);
+  if (doc.variables?.some((v) => v !== self && norm(v.name) === norm(name))) fail(`There is already a variable called ${name}`);
+  return name;
+};
+/** The variable with a new value; refused when the formula is wrong or goes round in a circle. */
+function withValue(doc: RsDocument, v: Variable, raw: unknown): RsDocument {
+  formulas = {};
+  const value = v.kind === 'length' ? length(raw, doc.units ?? 'mm', v.name) : num(raw, v.name);
+  const { expr: _old, ...rest } = v;
+  const next: Variable = { ...rest, value, ...(formulas[v.name] ? { expr: formulas[v.name] } : {}) };
+  const variables = doc.variables?.some((x) => x.id === v.id) ? doc.variables.map((x) => (x.id === v.id ? next : x)) : [...(doc.variables ?? []), next];
+  // a circle is reported on whichever variable closes it
+  const had = evaluateVariables(doc.variables ?? []).errors;
+  for (const [id, why] of evaluateVariables(variables).errors) if (!had.has(id)) fail(why);
+  return { ...doc, variables };
+}
+const variableParam: ParamSpec = { name: 'variable', type: 'string', required: true, doc: 'variable name' };
+const valueParam: ParamSpec = { name: 'value', type: 'string', required: true, doc: 'mm or plain number, a string with a unit ("1/2 in"), or a formula with other variables ("#width / 2 + 3 mm")' };
+
+const varCommands: Command[] = [
+  {
+    id: 'var.add', title: 'Add variable', group: 'document', icon: 'variable', aliases: ['parameter', 'equation', 'define'],
+    params: [{ name: 'name', type: 'string', required: true, doc: 'letters, digits and _, starting with a letter' }, valueParam,
+      { name: 'kind', type: 'enum', options: ['length', 'number'], doc: 'length (default), or number for counts, ratios and angles in degrees' }],
+    doc: 'A named value for the whole document. Use it in any length, number or angle of a feature as "#name".',
+    run: (doc, a) => ({ doc: withValue(doc, { id: uid('var'), name: goodName(doc, a.name), kind: a.kind === 'number' ? 'number' : 'length', value: 0 }, a.value) }),
+  },
+  {
+    id: 'var.set', title: 'Change variable', group: 'document', icon: 'variable', params: [variableParam, valueParam],
+    doc: 'Changes a variable; everything that uses it follows.',
+    run: (doc, a) => ({ doc: withValue(doc, findVariable(doc, a.variable), a.value) }),
+  },
+  {
+    id: 'var.rename', title: 'Rename variable', group: 'document', icon: 'rename', params: [variableParam, { name: 'to', type: 'string', required: true, doc: 'new name' }],
+    doc: 'Renames a variable, also in every formula that uses it.',
+    run: (doc, a) => { const v = findVariable(doc, a.variable); return { doc: renameVariable(doc, v.id, goodName(doc, a.to, v)) }; },
+  },
+  {
+    id: 'var.delete', title: 'Delete variable', group: 'document', icon: 'trash', params: [variableParam],
+    doc: 'Deletes a variable. What used it keeps the size it has now.',
+    run: (doc, a) => ({ doc: deleteVariable(doc, findVariable(doc, a.variable).id) }),
+  },
+];
+
 // ---------- assemblies ----------
 const asmParam: ParamSpec = { name: 'tab', type: 'string', doc: 'Assembly (name or id); the first one when left out' };
 const findInstance = (asm: Assembly, ref: unknown) => {
@@ -484,7 +571,7 @@ const asmCommands: Command[] = [
       const ps = findTab(doc, a.studio, 'partStudio');
       const part = partId(ps, a.part);
       const T = [...IDENTITY];
-      if (Array.isArray(a.at)) a.at.slice(0, 3).forEach((v, i) => (T[12 + i] = length(v, doc.units ?? 'mm', 'at')));
+      if (Array.isArray(a.at)) a.at.slice(0, 3).forEach((v, i) => (T[12 + i] = length(v, doc.units ?? 'mm', 'at', null)));
       const base = typeof a.name === 'string' && a.name.trim() ? a.name.trim() : ps.features.find((f) => f.id === part)?.name ?? 'Part';
       const names = new Set(asm.instances.map((i) => i.name));
       let name = base;
@@ -553,7 +640,7 @@ function invertRigid(m: number[]) {
 }
 
 // ---------- the registry ----------
-export const COMMANDS: Command[] = [...docCommands, ...partCommands, ...editCommands, ...asmCommands];
+export const COMMANDS: Command[] = [...docCommands, ...varCommands, ...partCommands, ...editCommands, ...asmCommands];
 const byId = new Map(COMMANDS.map((c) => [c.id, c]));
 
 export const getCommand = (id: string) => byId.get(id);
@@ -576,10 +663,16 @@ export function runCommand(doc: RsDocument, id: string, args: Args = {}, parts: 
     if (v != null && p.type === 'enum' && p.options && !p.options.includes(String(v))) fail(`${p.name} must be one of ${p.options.join(', ')}`);
   }
   knownParts = parts;
+  // formulas in the inputs read this document's variables, whichever document is on screen
+  const before: VarScope = getVarScope();
+  setVarScope(evaluateVariables(doc.variables ?? []).scope);
   try {
-    return c.run(doc, args);
+    const res = c.run(doc, args);
+    return { ...res, doc: refreshVariables(res.doc) };
   } finally {
     knownParts = [];
+    formulas = {};
+    setVarScope(before);
   }
 }
 

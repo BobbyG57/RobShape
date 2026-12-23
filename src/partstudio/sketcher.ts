@@ -16,7 +16,7 @@ import { COLORS as VIEW_COLORS } from '../viewer/Viewer';
 import { ORIGIN, analyzeDof, dimItem, findConflicts, withoutItem, type Conflicts, coincidentGroup, entityRefs, point, pruneConstraints, rectLines, refKey, sameRef, solve, upgradeSketch } from './solver';
 import { arcInfo, inSweep, sampleEntity } from '../kernel/sketchGeom.js';
 import * as ops from './sketchOps';
-import { formatLength, getUnits, MM_PER, niceDefault, parseLength, parseNumber, showLength, subscribeUnits } from '../model/units';
+import { formatLength, getUnits, MM_PER, niceDefault, parseInput, parseLength, showLength, subscribeUnits } from '../model/units';
 
 export type SketchTool =
   | 'select' | 'line' | 'midline' | 'rect' | 'circle' | 'arc' | 'tarc' | 'spline' | 'polygon'
@@ -135,6 +135,19 @@ function niceStep(x: number) {
 }
 /** A length typed in a sketch box, in mm (a bare number is in the document unit). */
 export const evalLength = (s: string) => parseLength(s);
+/** Say under a sketch form's fields why one was not accepted, and go back to it. */
+function showInputError(form: HTMLElement, inp: HTMLInputElement, text: string) {
+  let el = form.querySelector<HTMLElement>('.sk-error');
+  if (!el) {
+    el = document.createElement('small');
+    el.className = 'sk-error';
+    el.setAttribute('role', 'alert');
+    form.querySelector('.row')!.before(el);
+  }
+  el.textContent = text;
+  inp.focus();
+  inp.select();
+}
 
 export interface SketcherCallbacks {
   /** Entities or constraints changed. `final` is false while dragging. */
@@ -1010,6 +1023,13 @@ export class Sketcher {
   }
 
   private changed(final: boolean) {
+    // a formula goes when its dimension does (deleted, or a trimmed or copied line)
+    for (const e of this.ents) {
+      if (!e.exprs) continue;
+      const left = Object.entries(e.exprs).filter(([k]) => e[k as 'd'] != null);
+      if (left.length) e.exprs = Object.fromEntries(left);
+      else delete e.exprs;
+    }
     if (final) this.analyze();
     this.render();
     this.cb.onChange(structuredClone(this.ents), structuredClone(this.cons), final);
@@ -1239,6 +1259,7 @@ export class Sketcher {
           // keep the geometry still: the dimension now measures what the line already is
           e.d = +(mode === 'h' ? dx : mode === 'v' ? dy : dist(a, b)).toFixed(6);
           e.dMode = mode === 'aligned' ? undefined : mode;
+          delete e.exprs;
         }
       }
       this.render();
@@ -1263,7 +1284,9 @@ export class Sketcher {
       const b = document.createElement('button');
       b.className = 'sk-dim' + (this.conflict.items.includes(dimItem(e.id)) ? ' bad' : '');
       b.textContent = e.t === 'circle' ? '⌀' + dimText(e.dd!) : e.t === 'arc' ? 'R' + dimText(e.dr!) : dimText(e.d!);
-      b.title = 'Drag to place, click to edit';
+      const formula = Object.values(e.exprs ?? {})[0];
+      if (formula) b.classList.add('linked');
+      b.title = (formula ? `= ${formula}\n` : '') + 'Drag to place, click to edit';
       b.addEventListener('pointerdown', (ev) => this.startDimDrag(e, ev));
       this.layer.appendChild(b);
       this.labels.push({ el: b, at: g.text, dx: 0, dy: 0 });
@@ -1275,7 +1298,8 @@ export class Sketcher {
       const b = document.createElement('button');
       b.className = 'sk-dim' + (this.conflict.items.includes(c.id) ? ' bad' : '');
       b.textContent = fmt(c.v) + '°';
-      b.title = 'Drag to place (the corner you drop it in is the angle measured), click to edit';
+      if (c.expr) b.classList.add('linked');
+      b.title = (c.expr ? `= ${c.expr}\n` : '') + 'Drag to place (the corner you drop it in is the angle measured), click to edit';
       b.addEventListener('pointerdown', (ev) => this.startAngleDrag(c, ev));
       this.layer.appendChild(b);
       this.labels.push({ el: b, at: g.text, dx: 0, dy: 0 });
@@ -1343,8 +1367,11 @@ export class Sketcher {
   }
 
   // ---------- small form (offset distance, pattern count) ----------
-  /** fields: [key, label, value, isLength]; lengths show and parse in the document unit (values stay mm). */
-  private openForm(anchor: { clientX: number; clientY: number } | undefined, title: string, fields: [string, string, number, boolean?][], onOk: (v: Record<string, number>) => void, note?: string, onRemove?: () => void) {
+  /**
+   * fields: [key, label, value, isLength, formula]; lengths show and parse in the document unit (values stay mm).
+   * onOk also gets the formulas that use variables, for callers that keep them.
+   */
+  private openForm(anchor: { clientX: number; clientY: number } | undefined, title: string, fields: [string, string, number, boolean?, string?][], onOk: (v: Record<string, number>, exprs: Record<string, string>) => void, note?: string, onRemove?: () => void) {
     this.dimEditor?.remove();
     const host = this.viewer.renderer.domElement.parentElement!;
     const r = host.getBoundingClientRect();
@@ -1353,14 +1380,15 @@ export class Sketcher {
     const h = document.createElement('b');
     h.textContent = title;
     ed.append(h);
-    for (const [k, label, v, isLength] of fields) {
+    for (const [k, label, v, isLength, formula] of fields) {
       const l = document.createElement('label');
       l.append(label);
       const inp = document.createElement('input');
       inp.dataset.k = k;
       if (isLength) inp.dataset.len = '1';
       inp.inputMode = isLength ? 'text' : 'decimal';
-      inp.value = isLength ? formatLength(v) : fmt(v);
+      inp.dataset.formula = '';
+      inp.value = formula ?? (isLength ? formatLength(v) : fmt(v));
       l.append(inp);
       if (isLength && getUnits() !== 'ft') l.append(' ' + getUnits());
       ed.append(l);
@@ -1401,13 +1429,15 @@ export class Sketcher {
     const close = () => { ed.remove(); this.dimEditor = null; };
     const apply = () => {
       const v: Record<string, number> = {};
+      const exprs: Record<string, string> = {};
       for (const inp of inputs) {
-        const n = inp.dataset.len ? evalLength(inp.value) : parseNumber(inp.value);
-        if (!Number.isFinite(n)) return;
-        v[inp.dataset.k!] = n;
+        const p = parseInput(inp.value, inp.dataset.len ? 'length' : 'number');
+        if (p.error !== undefined) return showInputError(ed, inp, p.error);
+        v[inp.dataset.k!] = p.value;
+        if (p.expr) exprs[inp.dataset.k!] = p.expr;
       }
       close();
-      onOk(v);
+      onOk(v, exprs);
     };
     ok.addEventListener('click', apply);
     cancel.addEventListener('click', close);
@@ -1552,6 +1582,7 @@ export class Sketcher {
       if (k.se !== c.se || k.sf !== c.sf) {
         // another corner: the dimension now measures that corner as it already is, so nothing moves
         c.se = k.se; c.sf = k.sf; c.s = k.s; c.v = +k.v.toFixed(6);
+        delete c.expr;
       }
       this.render();
       this.cb.onChange(structuredClone(this.ents), structuredClone(this.cons), false);
@@ -1567,9 +1598,11 @@ export class Sketcher {
   }
 
   private openAngleEditor(c: Extract<SketchConstraint, { t: 'angle' }>, ev: { clientX: number; clientY: number }) {
-    this.openForm(ev, 'Angle', [['v', 'Angle (°)', c.v]], (v) => {
+    this.openForm(ev, 'Angle', [['v', 'Angle (°)', c.v, false, c.expr]], (v, exprs) => {
       if (!(v.v > 0 && v.v < 180)) { this.cb.onHint('An angle dimension must be between 0 and 180 degrees.'); return; }
       c.v = v.v;
+      if (exprs.v) c.expr = exprs.v;
+      else delete c.expr;
       solve(this.ents, this.cons);
       this.changed(true);
     }, undefined, () => {
@@ -1607,7 +1640,8 @@ export class Sketcher {
       const inp = document.createElement('input');
       inp.dataset.k = k;
       inp.inputMode = 'text';
-      inp.value = formatLength(v);
+      inp.dataset.formula = '';
+      inp.value = e.exprs?.[k] ?? formatLength(v);
       l.append(inp);
       if (getUnits() !== 'ft') l.append(' ' + getUnits());
       ed.append(l);
@@ -1634,8 +1668,14 @@ export class Sketcher {
     const close = () => { ed.remove(); this.dimEditor = null; };
     const apply = () => {
       for (const inp of inputs) {
-        const v = evalLength(inp.value);
-        if (v > 0) { (e as unknown as Record<string, number>)[inp.dataset.k!] = v; onApply?.(v); }
+        const p = parseInput(inp.value, 'length');
+        if (p.error !== undefined) return showInputError(ed, inp, p.error);
+        if (!(p.value > 0)) return showInputError(ed, inp, 'Must be more than zero');
+        const k = inp.dataset.k!;
+        (e as unknown as Record<string, number>)[k] = p.value;
+        const { [k]: _old, ...others } = e.exprs ?? {};
+        e.exprs = p.expr ? { ...others, [k]: p.expr } : others;
+        onApply?.(p.value);
       }
       if (!e.dAt) e.dAt = this.defaultDimAt(e);
       solve(this.ents, this.cons);

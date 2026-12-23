@@ -90,6 +90,7 @@ async function inspect(path: string) {
   const f = await load(path);
   const doc = f.doc;
   out(`${doc.name}  (units ${doc.units ?? 'mm'}, saved ${f.saved || 'unknown'}, ${f.versions?.length ?? 0} versions)`);
+  if (doc.variables?.length) out(`\nVariables:\n${doc.variables.map((v) => `  #${v.name.padEnd(20)} ${v.value}${v.kind === 'length' ? ' mm' : ''}${v.expr ? `  = ${v.expr}` : ''}`).join('\n')}`);
   for (const tab of doc.tabs) {
     if (onlyTab && tab.id !== onlyTab && tab.name.toLowerCase() !== onlyTab.toLowerCase()) continue;
     if (tab.kind === 'assembly') {

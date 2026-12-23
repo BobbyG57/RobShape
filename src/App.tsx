@@ -27,7 +27,10 @@ import { closeOnline, openOnline, useEditing } from './cloud/editing';
 import { startOnline } from './cloud/sync';
 import { ViewOnlyBanner } from './cloud/ui';
 import { Home } from './home/Home';
-import { LENGTH_UNITS, rememberUnits, setUnits, type LengthUnit } from './model/units';
+import { LENGTH_UNITS, rememberUnits, setUnits, setVarScope, type LengthUnit } from './model/units';
+import { evaluateVariables, refreshVariables } from './model/variables';
+import { VariablesPanel } from './ui/VariablesPanel';
+import { VariableSuggest } from './ui/VariableSuggest';
 import { useInsertableParts } from './model/useParts';
 import { PartStudioEditor } from './partstudio/PartStudioEditor';
 import { AssemblyEditor } from './assembly/AssemblyEditor';
@@ -183,7 +186,12 @@ function Workspace({ docId, initial, onHome, onOpenDoc, note }: WorkspaceProps) 
     note.current = null;
   }, [note, showToast]);
 
-  const { commit, mutate, checkpoint, undo, redo } = h;
+  const { mutate, checkpoint, undo, redo } = h;
+  // every change goes through here, so numbers with formulas always match the variables
+  const commitRaw = h.commit;
+  const commit = useCallback((fn: (d: RsDocument) => RsDocument) => commitRaw((d) => refreshVariables(fn(d))), [commitRaw]);
+  const [showVars, setShowVars] = useState(false);
+  useLayoutEffect(() => setVarScope(evaluateVariables(doc.variables ?? []).scope), [doc.variables]);
   // the document's length unit drives every input and label (src/model/units.ts)
   useLayoutEffect(() => setUnits(doc.units), [doc.units]);
   const commitStudio = useMemo(() => {
@@ -352,6 +360,7 @@ function Workspace({ docId, initial, onHome, onOpenDoc, note }: WorkspaceProps) 
   const closeSearch = useCallback(() => setSearching(false), []);
   const changeUnits = (units: LengthUnit) => { rememberUnits(units); commit((d) => ({ ...d, units })); };
   useSearchActions('document', [
+    { id: 'doc.variables', title: 'Variables', icon: icons.variable, aliases: ['parameters', 'equations', 'formulas'], run: () => setShowVars(true) },
     { id: 'edit.undo', title: 'Undo', icon: icons.undo, shortcut: 'Ctrl+Z', quiet: true, disabled: h.canUndo ? undefined : 'Nothing to undo', run: undo },
     { id: 'edit.redo', title: 'Redo', icon: icons.redo, shortcut: 'Ctrl+Y', quiet: true, disabled: h.canRedo ? undefined : 'Nothing to redo', run: redo },
     { id: 'tab.partStudio', title: 'Create Part Studio', icon: icons.partStudioTab, aliases: ['new part studio', 'add tab'], quiet: true, run: () => addTab('partStudio') },
@@ -424,6 +433,7 @@ function Workspace({ docId, initial, onHome, onOpenDoc, note }: WorkspaceProps) 
         <button className="tool-btn icon-only" title="Undo (Ctrl+Z)" disabled={!h.canUndo} onClick={undo}>{icons.undo}</button>
         <button className="tool-btn icon-only" title="Redo (Ctrl+Y)" disabled={!h.canRedo} onClick={redo}>{icons.redo}</button>
         <div className="tool-slot" ref={setToolbarEl} />
+        <button className={'tool-btn icon-only' + (showVars ? ' active' : '')} title="Variables" aria-pressed={showVars} onClick={() => setShowVars(!showVars)}>{icons.variable}</button>
         <button className="tool-btn search-btn" title="Search tools and commands (S or Ctrl+K)" onClick={() => setSearching(true)}>
           {icons.filter}<span>Search tools</span><kbd>S</kbd>
         </button>
@@ -433,6 +443,7 @@ function Workspace({ docId, initial, onHome, onOpenDoc, note }: WorkspaceProps) 
         <div className="viewport-wrap">
           <Viewport onReady={setViewer} scope={active.id} />
           <ViewOnlyBanner onToast={showToast} />
+          {showVars && <VariablesPanel doc={doc} commit={commit} onClose={() => setShowVars(false)} />}
           {hint && <div className="vp-hint">{hint}</div>}
           {toast && <div className="toast" role="status">{toast}</div>}
           {kstate.phase !== 'ready' && (
@@ -500,6 +511,7 @@ function Workspace({ docId, initial, onHome, onOpenDoc, note }: WorkspaceProps) 
           if (list.length) importFiles(list);
         }}
       />
+      <VariableSuggest />
       {searching && <CommandSearch onClose={closeSearch} />}
       {onshapeHelp && <OnshapeDialog onClose={() => setOnshapeHelp(false)} onChoose={() => importInput.current?.click()} />}
       {busy && <BusyDialog text={busy} />}

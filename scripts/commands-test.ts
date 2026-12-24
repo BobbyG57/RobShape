@@ -83,5 +83,11 @@ check('bad units are refused', throws(() => runCommand(doc, 'doc.units', { units
 doc = runCommand(doc, 'tab.addAssembly', {}).doc;
 check('tab.addAssembly adds a tab', doc.tabs.filter((t) => t.kind === 'assembly').length === 2);
 
+{
+  const d = runCommand(blankDocument('Slots'), 'part.sketch', { ents: [{ t: 'slot', p: [[0, 0], [30, 0]], w: 8 }] }).doc;
+  const f = (d.tabs.find((t) => t.kind === 'partStudio') as PartStudio).features[0];
+  check('part.sketch draws a slot with its width', f.type === 'sketch' && f.ents.length === 5 && !!f.cons?.some((c) => c.t === 'distance' && c.v === 8));
+  check('a slot needs two ends', throws(() => runCommand(blankDocument('Slots'), 'part.sketch', { ents: [{ t: 'slot', p: [[0, 0], [0, 0]], w: 8 }] }), /two different points/));
+}
 console.log(failures ? `\n${failures} failed` : '\nall passed');
 process.exit(failures ? 1 : 0);

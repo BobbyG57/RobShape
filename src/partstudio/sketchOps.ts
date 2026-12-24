@@ -3,7 +3,7 @@
 // then runs the solver. Nothing here touches the viewport.
 import type { PtRef, SketchConstraint, SketchEntity, Vec2 } from '../model/document';
 import { arcInfo, entityEnds, fitEdge, inSweep, sampleEntity } from '../kernel/sketchGeom.js';
-import { coincidentGroup, entityRefs, point, pruneConstraints, refKey, sameRef } from './solver';
+import { coincidentGroup, entityRefs, fixedAt, point, pruneConstraints, refKey, sameRef } from './solver';
 
 export const uid = () => Math.random().toString(36).slice(2, 9);
 const TAU = Math.PI * 2;
@@ -88,6 +88,43 @@ export function tangentArc(s: Vec2, t: Vec2, e: Vec2): { arc: SketchEntity; star
   return k > 0 ? { arc: { id: uid(), t: 'arc', c, p: [cp(s), cp(e)] }, startKey: 'p0' } : { arc: { id: uid(), t: 'arc', c, p: [cp(e), cp(s)] }, startKey: 'p1' };
 }
 
+/**
+ * A straight slot: a construction centreline from a to b (or an existing line), two sides and two round ends.
+ * The ends turn about the centreline's ends, touch the sides smoothly and stay the same size, so the slot has
+ * one width and follows its centreline.
+ */
+export function slot(line: Vec2[] | SketchEntity, width: number, construction?: boolean) {
+  const mid: SketchEntity = Array.isArray(line) ? { id: uid(), t: 'line', p: [cp(line[0]), cp(line[1])], construction: true } : line;
+  const [a, b] = mid.p!, r = width / 2, u = unit(sub(b, a)), n: Vec2 = [-u[1], u[0]];
+  const base = construction ? { construction: true } : {};
+  const a1 = add(a, n, r), a2 = add(a, n, -r), b1 = add(b, n, r), b2 = add(b, n, -r);
+  const side1: SketchEntity = { id: uid(), t: 'line', p: [cp(a2), cp(b2)], ...base };
+  const end: SketchEntity = { id: uid(), t: 'arc', c: cp(b), p: [cp(b2), cp(b1)], ...base };
+  const side2: SketchEntity = { id: uid(), t: 'line', p: [cp(b1), cp(a1)], ...base };
+  const start: SketchEntity = { id: uid(), t: 'arc', c: cp(a), p: [cp(a1), cp(a2)], ...base };
+  const ring = [side1, end, side2, start];
+  const cons: SketchConstraint[] = [
+    { id: uid(), t: 'coincident', a: { e: start.id, k: 'c' }, b: { e: mid.id, k: 'p0' } },
+    { id: uid(), t: 'coincident', a: { e: end.id, k: 'c' }, b: { e: mid.id, k: 'p1' } },
+    { id: uid(), t: 'equal', e: end.id, f: start.id },
+  ];
+  ring.forEach((e, i) => {
+    const next = ring[(i + 1) % 4];
+    cons.push({ id: uid(), t: 'coincident', a: { e: e.id, k: 'p1' }, b: { e: next.id, k: 'p0' } }, { id: uid(), t: 'tangent', e: e.id, f: next.id });
+  });
+  return { mid, ents: Array.isArray(line) ? [mid, ...ring] : ring, cons, sides: [side1, side2] as const };
+}
+
+/** The outline of a slot, closed, for its preview. */
+export function slotOutline(a: Vec2, b: Vec2, width: number): Vec2[] {
+  const pts = slot([a, b], width).ents.slice(1).flatMap((e) => sampleEntity(e) as Vec2[]);
+  return [...pts, pts[0]];
+}
+
+/** The width dimension of a slot: the distance between its sides. */
+export const slotWidth = (sides: readonly [SketchEntity, SketchEntity], width: number, expr?: string): SketchConstraint =>
+  ({ id: uid(), t: 'distance', e: sides[0].id, f: sides[1].id, v: width, s: 1, ...(expr ? { expr } : {}) });
+
 // ---------- intersections (for trim) ----------
 
 function segSeg(a: Vec2, b: Vec2, c: Vec2, d: Vec2): Vec2 | null {
@@ -149,6 +186,13 @@ function moveRefs(cons: SketchConstraint[], from: PtRef, to: PtRef) {
  * Returns the new entities and constraints, or a reason it could not.
  */
 export function trim(entsIn: SketchEntity[], consIn: SketchConstraint[], id: string, at: Vec2): { ents: SketchEntity[]; cons: SketchConstraint[] } | string {
+  const r = trimPiece(entsIn, consIn, id, at);
+  // a fixed entity stays fixed, at its new ends
+  if (typeof r !== 'string') r.cons = r.cons.map((c) => (c.t === 'fix' && c.e === id && r.ents.some((x) => x.id === id) ? { id: c.id, t: 'fix', e: id, ...fixedAt(r.ents, c)! } : c));
+  return r;
+}
+
+function trimPiece(entsIn: SketchEntity[], consIn: SketchConstraint[], id: string, at: Vec2): { ents: SketchEntity[]; cons: SketchConstraint[] } | string {
   let ents = entsIn, cons = consIn;
   const e = ents.find((x) => x.id === id);
   if (!e) return 'Nothing to trim';
@@ -180,6 +224,7 @@ export function trim(entsIn: SketchEntity[], consIn: SketchConstraint[], id: str
       E.p![1] = cp(lo.p);
       ents.push(F);
       for (const c of [...cons]) if ((c.t === 'h' || c.t === 'v') && c.e === id) cons.push({ id: uid(), t: c.t, e: F.id });
+        else if ((c.t === 'parallel' || c.t === 'perpendicular') && (c.e === id || c.f === id)) cons.push({ id: uid(), t: c.t, e: c.e === id ? F.id : c.e, f: c.f === id ? F.id : c.f });
       cons.push(onCurve(p1, lo.by), onCurve({ e: F.id, k: 'p0' }, hi.by), { id: uid(), t: 'onCurve', a: { e: F.id, k: 'p0' }, e: id });
     }
     return { ents, cons };
@@ -410,6 +455,7 @@ export function pattern(ents: SketchEntity[], cons: SketchConstraint[], ids: str
     }
     // constraints inside the selection travel with the copies
     for (const c of cons) {
+      if (c.t === 'fix') continue; // a copy goes somewhere else
       const x = c as { a?: PtRef; b?: PtRef; e?: string; f?: string };
       const all = [x.a?.e, x.b?.e, x.e, x.f].filter(Boolean) as string[];
       if (!all.length || !all.every((id) => map.has(id))) continue;
@@ -438,7 +484,15 @@ export function projectEdge(pts: Vec2[], src?: { b: string; e: number }): Sketch
 
 // ---------- constraint tools ----------
 
-export type ConstraintKind = 'coincident' | 'midpoint' | 'equal' | 'tangent' | 'h' | 'v';
+export type ConstraintKind = 'coincident' | 'midpoint' | 'equal' | 'tangent' | 'h' | 'v' | 'perpendicular' | 'parallel' | 'concentric' | 'fix';
+
+/** What a constraint is called and drawn as. A coincident pair of centres is concentric. */
+export type ConstraintLook = SketchConstraint['t'] | 'concentric';
+export const lookOf = (c: SketchConstraint): ConstraintLook => (c.t === 'coincident' && c.a.k === 'c' && c.b.k === 'c' && c.a.e !== 'origin' && c.b.e !== 'origin' ? 'concentric' : c.t);
+
+/** Fix constraints on the selected entities and points. */
+export const fixesOn = (cons: SketchConstraint[], selEnts: string[], selPts: PtRef[]) =>
+  cons.filter((c) => c.t === 'fix' && (c.a ? selPts.some((p) => sameRef(p, c.a!)) : selEnts.includes(c.e!)));
 
 /**
  * Turn a selection into a constraint, the way Onshape's constraint tools do. Returns the new constraints,
@@ -462,8 +516,24 @@ export function constraintFor(kind: ConstraintKind, ents: SketchEntity[], selEnt
         return [mk({ t: 'coincident', a, b })];
       }
       if (selPts.length === 1 && E.length === 1 && E[0].t !== 'spline' && E[0].id !== selPts[0].e) return [mk({ t: 'onCurve', a: selPts[0], e: E[0].id })];
-      if (rounds.length === 2) return [mk({ t: 'coincident', a: { e: rounds[0].id, k: 'c' }, b: { e: rounds[1].id, k: 'c' } })];
-      return null;
+      return constraintFor('concentric', ents, selEnts, selPts, cons);
+    case 'concentric': {
+      // circles and arcs by their centre; a point can stand in for one of them
+      const at: PtRef[] = [...rounds.map((e) => ({ e: e.id, k: 'c' })), ...selPts];
+      if (at.length < 2 || !rounds.length || lines.length) return null;
+      return at.slice(1).filter((r) => !coincidentGroup(cons, at[0]).some((g) => sameRef(g, r))).map((r) => mk({ t: 'coincident', a: at[0], b: r }));
+    }
+    case 'parallel':
+    case 'perpendicular': {
+      if (lines.length < 2) return null;
+      const has = (f: string) => cons.some((c) => c.t === kind && ((c.e === lines[0].id && c.f === f) || (c.f === lines[0].id && c.e === f)));
+      return lines.slice(1).filter((l) => !has(l.id)).map((l) => mk({ t: kind, e: lines[0].id, f: l.id }));
+    }
+    case 'fix': {
+      const on = [...E.filter((e) => !e.fixed && e.t !== 'rect').map((e) => ({ e: e.id })), ...selPts.filter((p) => p.e !== 'origin' && !ents.find((e) => e.id === p.e)?.fixed).map((a) => ({ a }))];
+      if (!on.length) return null;
+      return on.filter((o) => !cons.some((c) => c.t === 'fix' && ('a' in o ? !!c.a && sameRef(c.a, o.a) : c.e === o.e))).map((o) => mk({ t: 'fix', ...o, ...fixedAt(ents, o)! }));
+    }
     case 'midpoint':
       if (selPts.length === 1 && lines.length === 1 && lines[0].id !== selPts[0].e) return [mk({ t: 'midpoint', a: selPts[0], e: lines[0].id })];
       return null;

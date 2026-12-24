@@ -34,6 +34,11 @@ A stripped-down, Onshape-style CAD tool in the browser, with a blue palette. A d
   Isolate, Zoom to selection, Export STEP), planes, empty space, sketch entities (the constraints that fit the selection,
   construction, offset, delete), feature list (Edit, Rename, Suppress, Roll to here), assembly instances, mates, connectors,
   groups, and tabs (Rename, Duplicate, Move, Delete). Menus live in `src/ui/ContextMenu.tsx`; each editor builds its item list.
+- **Constraints**: coincident, concentric, equal, parallel (B), perpendicular (Shift+L), horizontal, vertical, midpoint, tangent and
+  fix (Shift+J; again to let go). Pick the geometry first or the tool first. The sketch dialog lists every constraint and dimension:
+  point at one to see what it holds, click to select, Del to remove, click a size to change it, or show only those on what you
+  picked or in conflict (`src/partstudio/ConstraintManager.tsx`). Dragging never breaks a sketch: fully defined geometry stays put.
+- **Slot**: click both ends of the centreline, then the width; or select lines first to put a slot round each.
 - **Dimension** (D) sizes a line, circle or arc, or measures between two things: points, circle centres, lines, the origin
   or edges of the part. Click both, then click where the text goes; crossing lines get an angle.
 - Add, Remove and Intersect (Extrude, Revolve, Sweep) change the parts you click. They start with the part the sketch is on.

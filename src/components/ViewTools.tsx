@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import type { Viewer } from '../viewer/Viewer';
 import type { SectionDef } from '../viewer/section';
-import { MeasureTool, type MeasureState, type Measurement } from '../viewer/measure';
+import { MeasureTool, type CircleInfo, type MeasurePoint, type MeasureState, type Measurement } from '../viewer/measure';
 import { formatAngle } from '../viewer/lengthFormat';
 import type { MeshPart } from '../kernel/types';
 import { faceOfTriangle } from '../viewer/meshObject';
@@ -129,9 +129,23 @@ function Delta({ m, fmt }: { m: Measurement; fmt: Viewer['lengths'] }) {
       </div>
       {m.faceGap != null && <div className="mr-extra">Between the parallel faces: <b>{fmt.format(m.faceGap)}</b></div>}
       {m.faceAngle != null && <div className="mr-extra">Angle between the faces: <b>{formatAngle(m.faceAngle)}</b></div>}
+      {m.axisDistance != null && <div className="mr-extra">To the cylinder axis: <b>{fmt.format(m.axisDistance)}</b></div>}
     </>
   );
 }
+
+/** What a picked circle, arc or cylinder measures. */
+function CircleResult({ c, fmt }: { c: CircleInfo; fmt: Viewer['lengths'] }) {
+  return (
+    <div className="mr-axes">
+      <span>Radius {fmt.format(c.radius)}</span>
+      {c.arcDeg != null && <span>Arc {formatAngle(c.arcDeg)}, length {fmt.format((c.radius * Math.PI * c.arcDeg) / 180)}</span>}
+      {c.arcDeg == null && <span>Circumference {fmt.format(2 * Math.PI * c.radius)}</span>}
+    </div>
+  );
+}
+
+const circleName = (m: MeasurePoint) => (m.circle ? `${m.label} centre` : m.label);
 
 /** Tape measure panel. The tool itself (snapping, lines, labels) lives in viewer/measure.ts. */
 export function MeasurePanel({ viewer, labelLayer, onClose }: { viewer: Viewer; labelLayer: HTMLElement; onClose: () => void }) {
@@ -167,17 +181,17 @@ export function MeasurePanel({ viewer, labelLayer, onClose }: { viewer: Viewer; 
       <div className="vt-panel-body">
         <p className="vt-note">
           {st.first
-            ? `First point: ${st.first.label}. Click the second point, or Esc to start over.`
-            : 'Click two points. They snap to vertices, centres, edge midpoints and edges.'}
+            ? `First point: ${circleName(st.first)}. Click the second point, or Esc to start over.`
+            : 'Click a circle, arc or cylinder for its diameter, or two points for a distance. Points snap to vertices, centres, midpoints and edges.'}
         </p>
         {list.map((m, i) => (
           <div className={'measure-result' + (i === 0 ? ' latest' : '')} key={m.id}>
             <div className="mr-top">
-              <span className="mr-dist">{fmt.format(m.distance)}</span>
+              <span className="mr-dist">{m.b ? fmt.format(m.distance) : `Ø ${fmt.format(m.a.circle!.radius * 2)}`}</span>
               <button className="icon-btn" title="Remove" onClick={() => tool.current?.remove(m.id)}>{icons.close}</button>
             </div>
-            {i === 0 && <Delta m={m} fmt={fmt} />}
-            <div className="mr-ends">{m.a.label} → {m.b.label}</div>
+            {m.b ? i === 0 && <Delta m={m} fmt={fmt} /> : <CircleResult c={m.a.circle!} fmt={fmt} />}
+            <div className="mr-ends">{m.b ? `${circleName(m.a)} → ${circleName(m.b)}` : m.a.label}</div>
           </div>
         ))}
         {st.list.length > 1 && (

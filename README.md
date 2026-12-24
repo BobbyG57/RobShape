@@ -77,6 +77,7 @@ npm install
 npm run dev           # local dev server
 npm run build         # type check + production build to dist/
 npm run test:refs     # stable face/edge references: fillets, chamfers and sketches on faces follow upstream changes, lost picks report Missing item
+npm run test:handles  # drag handles sit on the right spot and set the right size
 npm run test:mates    # mates stay on their faces, holes and corners when parts are edited, lost ones report Missing item
 npm run test:kernel   # kernel smoke test in Node (rebuild, shell, boolean, sweep, helix, draft, split, move face, STEP round trip)
 node scripts/phase0.mjs part.step out/   # real-part bench: import, fillet, boolean, shell, hole, move face, STEP export (check out/*.step in FreeCAD)
@@ -109,6 +110,12 @@ Sketches do the same: when constraints and dimensions can't all hold, `findConfl
 Press **S** (or Ctrl+K, also while typing in a field) and type a few letters of a tool, or another word for it: "bevel" finds Chamfer, "project" finds Use / convert. Enter runs it. It covers the tools on the current toolbar, views, section and measure, features to edit, tabs, units and the document menu, with recently used tools first. In a sketch, picking a part tool such as Extrude finishes the sketch and starts the tool on it. Esc goes back to Select in a sketch, which used to be S.
 
 Whatever is on screen publishes its actions with `useSearchActions` (`src/commands/search.ts`); the shared `Toolbar` does it for every tool button, so a new tool shows up by itself. Other words for a tool go in its command's `aliases`, or in `TOOL_ALIASES` for sketch and assembly tools.
+
+## Drag handles
+
+While an extrude, revolve, fillet, chamfer, shell, move face or plane is open, a blue arrow in the view drags its size, and the model follows. Values land on round steps for the zoom level (hold Shift for finer ones). Dragging an extrude through its sketch turns it round. Click the arrow to type the value, press Esc during a drag to put it back. A size that follows a variable can't be dragged.
+
+`src/partstudio/handles.ts` says where each feature's arrow goes and what it sets (`npm run test:handles` checks it), `DragHandle.tsx` draws it, and `useBuild.ts` keeps one build running at a time so results show during the drag. The kernel keeps the model from just before the open feature (`resume` in `kernel.js`), so earlier features aren't rebuilt.
 
 ## Keyboard shortcuts
 

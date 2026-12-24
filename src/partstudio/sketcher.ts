@@ -11,6 +11,7 @@ import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { withKey } from '../commands/shortcuts';
+import { niceStep } from './handles';
 import type { DistanceDim, PtRef, SketchConstraint, SketchEntity, Vec2 } from '../model/document';
 import type { Viewer } from '../viewer/Viewer';
 import { COLORS as VIEW_COLORS } from '../viewer/Viewer';
@@ -129,10 +130,6 @@ function entityDist(e: SketchEntity, p: Vec2) {
   let d = Infinity;
   for (let i = 0; i < pts.length - 1; i++) d = Math.min(d, segDist(p, pts[i], pts[i + 1]));
   return d;
-}
-function niceStep(x: number) {
-  const e = 10 ** Math.floor(Math.log10(x)), m = x / e;
-  return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * e;
 }
 /** A length typed in a sketch box, in mm (a bare number is in the document unit). */
 export const evalLength = (s: string) => parseLength(s);

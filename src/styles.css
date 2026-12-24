@@ -437,3 +437,15 @@ kbd { font-family: inherit; }
 .keys-fixed { min-width: 92px; text-align: center; }
 .keys-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 2px 0 8px; font-size: 12px; color: var(--rs-gray-700); }
 .modal .keys-foot { margin: 10px 0; font-size: 12px; color: var(--rs-text-muted); }
+
+/* ---------- drag handle of the edited feature ---------- */
+.drag-handle { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.drag-handle svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.dh-line { fill: none; stroke: var(--rs-primary); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.dh-head { pointer-events: auto; cursor: grab; touch-action: none; }
+.dh-head:active { cursor: grabbing; }
+.dh-head path { fill: var(--rs-primary); stroke: var(--rs-primary); stroke-width: 3; stroke-linejoin: round; }
+.dh-head:hover path { fill: var(--rs-blue-700, #1b4fa8); stroke: var(--rs-blue-700, #1b4fa8); }
+.dh-head.locked { cursor: not-allowed; }
+.dh-head.locked path { fill: var(--rs-text-muted); stroke: var(--rs-text-muted); }
+.dh-label { position: absolute; left: 0; top: 0; font-size: 12.5px; font-weight: 500; background: rgba(255,255,255,.95); border-radius: 3px; padding: 0 6px; line-height: 20px; box-shadow: var(--rs-shadow); white-space: nowrap; }

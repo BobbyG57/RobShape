@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { TopBar } from './components/TopBar';
 import { VersionsButton } from './components/Versions';
 import { Viewport } from './components/Viewport';
@@ -289,21 +290,18 @@ function Workspace({ docId, initial, onHome, onOpenDoc, note }: WorkspaceProps) 
 
   // The command layer in the browser console, for scripting and for Claude driving the app:
   //   robshape.help()  robshape.search('bevel')  robshape.run('part.extrude', {depth: 25})  robshape.doc()
-  // Each run is one undo step. Commands chain without waiting for a render (`latest`).
-  const latest = useRef<RsDocument | null>(null);
-  useEffect(() => { latest.current = null; }, [doc]);
+  // Each run is one undo step. Drawn before it returns, so commands chain.
   useEffect(() => {
     const api = {
       help: () => describeCommands(),
       commands: () => COMMANDS.map(({ run: _run, ...c }) => c),
       search: (q: string) => searchCommands(q).map((c) => `${c.id}  ${c.title}`),
-      doc: () => structuredClone(latest.current ?? docRef.current),
+      doc: () => structuredClone(docRef.current),
       run: (id: string, args: Record<string, unknown> = {}) => {
         if (viewOnly.current) throw new Error('This document is view only: someone else is editing it');
         const names = [...partsRef.current.byKey.values()].flatMap((p) => (p.source.kind === 'studio' ? [{ tab: p.source.tab, id: p.source.part, name: p.name }] : []));
-        const res = runCommand(latest.current ?? docRef.current, id, args, names);
-        latest.current = res.doc;
-        commit(() => res.doc);
+        const res = runCommand(docRef.current, id, args, names);
+        flushSync(() => commit(() => res.doc));
         return res.created ?? { ok: true };
       },
     };

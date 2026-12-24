@@ -8,7 +8,55 @@ import { subscribeUnits } from '../model/units';
 const SNAP_POINT_PX = 11;
 const SNAP_EDGE_PX = 7;
 
-export type SnapKind = 'vertex' | 'centre' | 'midpoint' | 'edge' | 'face';
+export type SnapKind = 'vertex' | 'centre' | 'midpoint' | 'edge' | 'face' | 'circle';
+
+/** A circular edge, arc or cylindrical face, in world space. */
+export interface CircleInfo {
+  centre: THREE.Vector3;
+  /** unit axis of the circle (the cylinder axis for faces) */
+  normal: THREE.Vector3;
+  radius: number;
+  /** the circle's own points, for drawing it */
+  pts: THREE.Vector3[];
+  /** arcs: the angle they sweep, degrees. Full circles and cylinders leave it out. */
+  arcDeg?: number;
+  source: 'edge' | 'cylinder';
+}
+
+/** Centre, radius and axis of a B-rep edge's polyline, when it is a circle or arc. */
+export function circleOfPolyline(edge: Float32Array, W: THREE.Matrix4): Omit<CircleInfo, 'source'> | null {
+  const pts: THREE.Vector3[] = [];
+  for (let i = 0; i + 5 < edge.length; i += 6) pts.push(new THREE.Vector3().fromArray(edge, i).applyMatrix4(W));
+  if (edge.length >= 6) pts.push(new THREE.Vector3().fromArray(edge, edge.length - 3).applyMatrix4(W));
+  if (pts.length < 3) return null;
+  const closed = pts[0].distanceTo(pts[pts.length - 1]) < 1e-6;
+  const n = closed ? pts.length - 1 : pts.length;
+  const a = pts[0], b = pts[Math.floor(n / 3)], c = pts[Math.floor((2 * n) / 3)];
+  const ab = b.clone().sub(a), ac = c.clone().sub(a);
+  const nrm = ab.clone().cross(ac);
+  const n2 = nrm.lengthSq();
+  if (n2 < 1e-12) return null;
+  const off = nrm.clone().cross(ab).multiplyScalar(ac.lengthSq()).add(ac.clone().cross(nrm).multiplyScalar(ab.lengthSq())).multiplyScalar(1 / (2 * n2));
+  const centre = a.clone().add(off);
+  const radius = pts.reduce((s, p) => s + p.distanceTo(centre), 0) / pts.length;
+  const normal = nrm.normalize();
+  let arcDeg: number | undefined;
+  if (!closed) {
+    // sum the turns between neighbouring points, so arcs over 180° come out right
+    let ang = 0;
+    for (let i = 1; i < pts.length; i++) ang += pts[i - 1].clone().sub(centre).angleTo(pts[i].clone().sub(centre));
+    arcDeg = THREE.MathUtils.radToDeg(ang);
+    if (arcDeg > 359.9) arcDeg = undefined;
+  }
+  return { centre, normal, radius, pts, arcDeg };
+}
+
+const polylineLength = (edge: Float32Array, W: THREE.Matrix4) => {
+  let len = 0;
+  const p = new THREE.Vector3(), q = new THREE.Vector3();
+  for (let i = 0; i + 5 < edge.length; i += 6) len += p.fromArray(edge, i).applyMatrix4(W).distanceTo(q.fromArray(edge, i + 3).applyMatrix4(W));
+  return len;
+};
 
 /** A picked point: where it is, what it snapped to, and the face normal when it sits on a flat face. */
 export interface MeasurePoint {
@@ -17,14 +65,24 @@ export interface MeasurePoint {
   label: string;
   /** world normal of the flat face the point was picked on */
   planeNormal?: THREE.Vector3;
+  /** kind 'circle': the picked circle, arc or cylinder (p is its centre) */
+  circle?: CircleInfo;
+  /** kind 'edge': length of the straight or curved edge the point sits on */
+  edgeLength?: number;
 }
 
+/**
+ * One result. With b null it is a single circle, arc or cylinder (a.circle): its radius and diameter.
+ * Otherwise it is the distance from a to b, where a circle stands for its centre.
+ */
 export interface Measurement {
   id: number;
   a: MeasurePoint;
-  b: MeasurePoint;
+  b: MeasurePoint | null;
   distance: number;
   delta: THREE.Vector3;
+  /** one end is a cylinder: shortest distance from the other point to its axis */
+  axisDistance?: number;
   /** both points on parallel flat faces: distance between the faces along their normal */
   faceGap?: number;
   /** both points on flat faces that are not parallel: angle between the faces (degrees, 0..90) */
@@ -61,6 +119,11 @@ function roundDot() {
 export function measureBetween(a: MeasurePoint, b: MeasurePoint, id = 0): Measurement {
   const delta = b.p.clone().sub(a.p);
   const out: Measurement = { id, a, b, distance: delta.length(), delta };
+  const cyl = b.circle?.source === 'cylinder' ? b : a.circle?.source === 'cylinder' ? a : null;
+  if (cyl && !(a.circle && b.circle)) {
+    const other = cyl === a ? b : a;
+    out.axisDistance = other.p.clone().sub(cyl.circle!.centre).cross(cyl.circle!.normal).length();
+  }
   if (a.planeNormal && b.planeNormal) {
     const c = Math.abs(a.planeNormal.dot(b.planeNormal));
     if (c > 0.99999) out.faceGap = Math.abs(delta.dot(a.planeNormal));
@@ -71,7 +134,8 @@ export function measureBetween(a: MeasurePoint, b: MeasurePoint, id = 0): Measur
 
 /**
  * Tape measure: click a point, then another; the distance between them shows in the view and the panel.
- * Points snap to vertices, circle and face centres and edge midpoints, then to edges, then the face itself.
+ * Clicking a circular edge, arc or cylindrical face measures its radius and diameter (as the second pick it
+ * stands for its centre, and a cylinder also gives the distance to its axis). Points snap to vertices, circle and face centres and edge midpoints, then to edges, then the face itself.
  * Works on anything the viewer shows (Part Studio parts and assembly instances alike).
  */
 export class MeasureTool {
@@ -145,7 +209,11 @@ export class MeasureTool {
   private pick(p: MeasurePoint | null) {
     if (!p) return;
     const { first } = this.state;
-    if (!first) this.state = { ...this.state, first: p };
+    if (!first && p.kind === 'circle') {
+      // a circle, arc or cylinder on its own: its radius and diameter, straight away
+      const m: Measurement = { id: this.nextId++, a: p, b: null, distance: 0, delta: new THREE.Vector3() };
+      this.state = { ...this.state, list: [...this.state.list, m] };
+    } else if (!first) this.state = { ...this.state, first: p };
     else {
       const m = measureBetween(first, p, this.nextId++);
       this.state = { ...this.state, first: null, list: [...this.state.list, m] };
@@ -228,13 +296,14 @@ export class MeasureTool {
     // nearest point on an edge
     let edgeBest: THREE.Vector3 | null = null;
     let edgeOnHit = false;
+    let edgeOf: { part: MeshPart; j: number; W: THREE.Matrix4 } | null = null;
     let ed = SNAP_EDGE_PX;
     const p0 = new THREE.Vector3(), p1 = new THREE.Vector3();
     for (const mesh of meshes) {
       const part = mesh.userData.part as MeshPart;
       if (!part) continue;
       const W = mesh.matrixWorld;
-      for (const edge of part.edges) {
+      part.edges.forEach((edge, j) => {
         for (let i = 0; i + 5 < edge.length; i += 6) {
           p0.fromArray(edge, i).applyMatrix4(W);
           p1.fromArray(edge, i + 3).applyMatrix4(W);
@@ -248,11 +317,30 @@ export class MeasureTool {
           ed = d;
           edgeBest = q;
           edgeOnHit = mesh === hit?.object;
+          edgeOf = { part, j, W };
         }
+      });
+    }
+    if (edgeBest && edgeOf) {
+      const { part, j, W } = edgeOf as { part: MeshPart; j: number; W: THREE.Matrix4 };
+      if (part.edgeKinds?.[j] === 'CIRCLE') {
+        const c = circleOfPolyline(part.edges[j], W);
+        if (c) return { p: c.centre, kind: 'circle', label: c.arcDeg != null ? 'Arc' : 'Circle', circle: { ...c, source: 'edge' } };
+      }
+      const pt = onFace(edgeBest, 'edge', 'Point on edge', edgeOnHit ? flat : undefined);
+      pt.edgeLength = polylineLength(part.edges[j], W);
+      return pt;
+    }
+    if (!hit) return null;
+    // a cylindrical face (hole, boss, fillet): its circle comes from one of its circular edges
+    if (hitPart && face >= 0 && hitPart.faceKinds?.[face] === 'CYLINDRE') {
+      const W = hit.object.matrixWorld;
+      for (const conn of hitPart.connectors) {
+        if (conn.face !== face || conn.edge == null || conn.legacy) continue;
+        const c = circleOfPolyline(hitPart.edges[conn.edge], W);
+        if (c) return { p: c.centre, kind: 'circle', label: 'Cylinder', circle: { ...c, arcDeg: undefined, source: 'cylinder' } };
       }
     }
-    if (edgeBest) return onFace(edgeBest, 'edge', 'Point on edge', edgeOnHit ? flat : undefined);
-    if (!hit) return null;
     return onFace(hit.point.clone(), 'face', flat ? 'Point on flat face' : 'Point on face');
   }
 
@@ -278,6 +366,21 @@ export class MeasureTool {
     if (dashed) l.computeLineDistances();
     l.renderOrder = 20;
     this.group.add(l);
+  }
+
+  private polyline(pts: THREE.Vector3[], color: number) {
+    const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true, linewidth: 2 }));
+    l.renderOrder = 20;
+    this.group.add(l);
+  }
+
+  /** The circle itself, its centre, and a radius line out to a point on it. Returns that point. */
+  private drawCircle(c: CircleInfo, color: number) {
+    this.polyline(c.pts, color);
+    const rim = c.pts[Math.floor(c.pts.length / 3)];
+    this.line(c.centre, rim, color, true);
+    this.dots([c.centre], color, 7);
+    return rim;
   }
 
   private dots(pts: THREE.Vector3[], color: number, size = 9) {
@@ -310,8 +413,17 @@ export class MeasureTool {
     this.clearGraphics();
     const { list, first, hover } = this.state;
     const fmt = this.viewer.lengths;
+    const dia = (c: CircleInfo) => 'Ø' + fmt.format(c.radius * 2);
     list.forEach((m, i) => {
       const last = i === list.length - 1 && !first;
+      if (!m.b) {
+        const c = m.a.circle!;
+        const rim = this.drawCircle(c, COLOR_LINE);
+        const at = c.centre.clone().lerp(rim, 0.5);
+        this.label(dia(c), () => at, last ? 'last' : '');
+        return;
+      }
+      for (const end of [m.a, m.b]) if (end.circle) this.drawCircle(end.circle, COLOR_LINE);
       this.line(m.a.p, m.b.p, COLOR_LINE);
       this.dots([m.a.p, m.b.p], COLOR_DOT);
       if (last) {
@@ -337,10 +449,16 @@ export class MeasureTool {
         this.label(fmt.format(first.p.distanceTo(hover.p)), () => mid, 'live');
       }
     }
-    if (hover) {
+    if (hover?.circle) {
+      const rim = this.drawCircle(hover.circle, COLOR_HOVER);
+      const c = hover.circle;
+      const text = `${hover.label} ${dia(c)}` + (c.arcDeg != null ? `, R${fmt.format(c.radius)}` : '');
+      this.label(text, () => rim, 'snap');
+    } else if (hover) {
       this.dots([hover.p], COLOR_HOVER, hover.kind === 'face' ? 7 : 11);
       const p = hover.p;
-      if (hover.kind !== 'face') this.label(hover.label, () => p, 'snap');
+      const text = hover.edgeLength != null ? `${hover.label} (edge ${fmt.format(hover.edgeLength)})` : hover.label;
+      if (hover.kind !== 'face') this.label(text, () => p, 'snap');
     }
     this.placeLabels();
     this.onChange(this.state);

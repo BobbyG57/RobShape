@@ -78,6 +78,13 @@ export type SketchConstraint =
   | { id: string; t: 'equal'; e: string; f: string }
   /** tangent: line to circle/arc, or circle/arc to circle/arc (inner = one inside the other) */
   | { id: string; t: 'tangent'; e: string; f: string; inner?: boolean }
+  /** lines at a right angle, or in the same direction */
+  | { id: string; t: 'perpendicular' | 'parallel'; e: string; f: string }
+  /**
+   * Held still: a whole entity (e) or one point (a). at: where its points were when it was fixed, in the order
+   * of entityRefs (solver.ts); r: a circle's radius.
+   */
+  | { id: string; t: 'fix'; e?: string; a?: PtRef; at: Vec2[]; r?: number }
   | DistanceDim
   /** a and b mirror each other about line e */
   | { id: string; t: 'symmetric'; a: PtRef; b: PtRef; e: string }

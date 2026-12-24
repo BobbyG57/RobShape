@@ -53,6 +53,11 @@ export const TOOL_ALIASES: Record<string, string[]> = {
   vertical: ['plumb'],
   midpoint: ['centre', 'center', 'middle'],
   tangent: ['smooth'],
+  slot: ['oblong', 'obround', 'long hole', 'groove'],
+  concentric: ['same centre', 'same center', 'coaxial'],
+  parallel: ['same direction'],
+  perpendicular: ['square', 'right angle', '90 degrees', 'normal'],
+  fixSketch: ['lock', 'ground', 'pin', 'anchor', 'unfix'],
   finish: ['done', 'exit sketch', 'accept'],
   // assembly
   insert: ['add part', 'place'],

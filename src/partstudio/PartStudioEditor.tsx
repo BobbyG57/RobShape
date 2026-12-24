@@ -30,6 +30,7 @@ import { icons, type IconName } from '../components/icons';
 import { Sketcher, entityLine, SKETCH_COLORS, type SketchStatus, type SketchTool } from './sketcher';
 import { FeatureList } from './FeatureList';
 import { applyProjections, applyRefFixes } from './linked';
+import { ConstraintManager } from './ConstraintManager';
 import { DragHandle } from './DragHandle';
 import { handleFor } from './handles';
 import { useBuild, type Build } from './useBuild';
@@ -1095,6 +1096,7 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       { id: 'arc', label: '3-point arc', icon: 'arc', active: sketchUi.tool === 'arc', onClick: () => setTool('arc') },
       { id: 'tarc', label: 'Tangent arc', icon: 'tangentArc', active: sketchUi.tool === 'tarc', onClick: () => setTool('tarc') },
       { id: 'spline', label: 'Spline', icon: 'spline', active: sketchUi.tool === 'spline', onClick: () => setTool('spline') },
+      { id: 'slot', label: 'Slot', icon: 'slot', active: sketchUi.tool === 'slot', onClick: () => sk?.slot() },
       { id: 'polygon', label: 'Inscribed polygon', icon: 'polygon', active: sketchUi.tool === 'polygon', onClick: () => setTool('polygon') },
     ],
     [
@@ -1111,11 +1113,15 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
     ],
     [
       { id: 'coincident', label: 'Coincident', icon: 'coincident', active: sketchUi.conKind === 'coincident', onClick: () => sk?.constrain('coincident') },
+      { id: 'concentric', label: 'Concentric', icon: 'concentric', active: sketchUi.conKind === 'concentric', onClick: () => sk?.constrain('concentric') },
       { id: 'equal', label: 'Equal', icon: 'equal', active: sketchUi.conKind === 'equal', onClick: () => sk?.constrain('equal') },
+      { id: 'parallel', label: 'Parallel', icon: 'parallel', active: sketchUi.conKind === 'parallel', onClick: () => sk?.constrain('parallel') },
+      { id: 'perpendicular', label: 'Perpendicular', icon: 'perpendicular', active: sketchUi.conKind === 'perpendicular', onClick: () => sk?.constrain('perpendicular') },
       { id: 'horizontal', label: 'Horizontal', icon: 'horizontal', active: sketchUi.conKind === 'h', onClick: () => sk?.constrain('h') },
       { id: 'vertical', label: 'Vertical', icon: 'vertical', active: sketchUi.conKind === 'v', onClick: () => sk?.constrain('v') },
       { id: 'midpoint', label: 'Midpoint', icon: 'midpoint', active: sketchUi.conKind === 'midpoint', onClick: () => sk?.constrain('midpoint') },
       { id: 'tangent', label: 'Tangent', icon: 'tangent', active: sketchUi.conKind === 'tangent', onClick: () => sk?.constrain('tangent') },
+      { id: 'fixSketch', label: 'Fix', icon: 'fix', active: sketchUi.conKind === 'fix', onClick: () => sk?.constrain('fix') },
     ],
     [{ id: 'finish', label: 'Finish sketch', icon: 'finish', shortcut: 'Enter', primary: true, onClick: accept }],
   ];
@@ -1222,9 +1228,10 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
               <span className="v">{pick ? 'Select a plane or flat face in the view' : label}</span>
             </button>
             {!pick && !draft.planeRef && !draft.face && <LengthField label="Offset from plane" {...num('offset')} />}
+            {!pick && sk && <ConstraintManager sketcher={sk} />}
             {!pick && (
               <div className="fd-note">
-                {draft.ents.length} {draft.ents.length === 1 ? 'entity' : 'entities'}, {(draft.cons ?? []).length} constraints. Closed loops become regions; construction lines (Q) are ignored.
+                {draft.ents.length} {draft.ents.length === 1 ? 'entity' : 'entities'}. Closed loops become regions; construction lines (Q) are ignored.
                 Press Enter or Finish sketch when done.
               </div>
             )}
@@ -1565,6 +1572,10 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       v: ['Vertical', 'vertical'],
       midpoint: ['Midpoint', 'midpoint'],
       tangent: ['Tangent', 'tangent'],
+      concentric: ['Concentric', 'concentric'],
+      parallel: ['Parallel', 'parallel'],
+      perpendicular: ['Perpendicular', 'perpendicular'],
+      fix: [sel.fixed ? 'Let go (unfix)' : 'Fix', 'fix'],
     };
     const fr = skFrameRef.current;
     const tool = (t: SketchTool, label: string, icon: keyof typeof icons): MenuItem => ({ label, icon: icons[icon], hint: keyFor('tool.' + (icon === 'dimension' ? 'dim' : icon)), checked: sketchUi.tool === t, onSelect: () => s.setTool(t) });
@@ -1572,12 +1583,13 @@ export function PartStudioEditor({ ps, viewer, toolbarEl, panelEl, commit, sync,
       e,
       n > 0
         ? [
-            ...sel.constraints.map((k): MenuItem => ({ label: CON[k][0], icon: icons[CON[k][1]], hint: keyFor('tool.' + CON[k][1]), onSelect: () => s.constrain(k) })),
+            ...sel.constraints.map((k): MenuItem => ({ label: CON[k][0], icon: icons[CON[k][1]], hint: keyFor('tool.' + (k === 'fix' ? 'fixSketch' : CON[k][1])), onSelect: () => s.constrain(k) })),
             'sep',
             sel.ents > 0 && { label: s.selectionIsConstruction ? 'Make regular geometry' : 'Make construction', icon: icons.construction, hint: keyFor('tool.construction'), onSelect: () => s.toggleConstruction() },
             sel.ents > 0 && { label: 'Dimension', icon: icons.dimension, hint: keyFor('tool.dim'), onSelect: () => s.setTool('dim') },
             sel.ents > 0 && { label: 'Offset…', icon: icons.offset, hint: keyFor('tool.offset'), onSelect: () => s.offsetSelected(e) },
             sel.ents > 0 && { label: 'Linear pattern…', icon: icons.linearPattern, onSelect: () => s.patternSelected(e) },
+            sel.lines && { label: 'Slot…', icon: icons.slot, onSelect: () => { if (s.tool !== 'select') s.setTool('select'); s.slot(e); } },
             sel.ents > 0 && { label: 'Mirror', icon: icons.mirror, onSelect: () => s.setTool('mirror') },
             'sep',
             { label: 'Clear selection', icon: icons.select, hint: 'Esc', onSelect: () => s.clearSelection() },

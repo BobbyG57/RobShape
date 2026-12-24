@@ -12,6 +12,7 @@
  *
  * UI-free: runs in the browser and in Node.
  */
+import { slot, slotWidth } from '../partstudio/sketchOps';
 import {
   emptyAssembly,
   emptyPartStudio,
@@ -150,8 +151,9 @@ const PLANES: Record<string, 'XY' | 'XZ' | 'YZ'> = { top: 'XY', xy: 'XY', front:
  * Sketch entities from a compact list. Lengths in each entity are mm (or unit strings):
  *   {t:'line', p:[[x,y],[x,y]]}  {t:'circle', c:[x,y], r}  {t:'arc', c, p:[start,end]} (counter-clockwise)
  *   {t:'rect', p:[[x,y],[x,y]]} (two corners: four constrained lines), or p:[corner] with w and h
+ *   {t:'slot', p:[[x,y],[x,y]], w} (ends of its centreline, and its width as a dimension)
  *   {t:'spline', pts:[...]}
- *   a circle's d and a rect's w and h can be formulas with variables ("#width / 2")
+ *   a circle's d, a slot's w and a rect's w and h can be formulas with variables ("#width / 2")
  *   construction: true on any of them.
  */
 function sketchEntities(v: unknown, units: LengthUnit): { ents: SketchEntity[]; cons: SketchConstraint[] } {
@@ -186,6 +188,15 @@ function sketchEntities(v: unknown, units: LengthUnit): { ents: SketchEntity[]; 
         cons.push(...r.cons);
         break;
       }
+      case 'slot': {
+        const [a, b] = list(e.p).map(pt);
+        if (!a || !b || (a[0] === b[0] && a[1] === b[1])) fail('A slot needs two different points, the ends of its centreline');
+        const w = dim('d', e.w);
+        const r = slot([a, b], w.d, !!e.construction);
+        ents.push(...r.ents);
+        cons.push(...r.cons, slotWidth(r.sides, w.d, w.exprs?.d));
+        break;
+      }
       case 'line':
         ents.push({ id, t: 'line', p: [pt(list(e.p)[0]), pt(list(e.p)[1])], ...construction });
         break;
@@ -203,7 +214,7 @@ function sketchEntities(v: unknown, units: LengthUnit): { ents: SketchEntity[]; 
         ents.push({ id, t: 'spline', pts: list(e.pts).map(pt), ...construction });
         break;
       default:
-        fail(`Unknown sketch entity ${JSON.stringify(e.t)} (use line, rect, circle, arc, spline)`);
+        fail(`Unknown sketch entity ${JSON.stringify(e.t)} (use line, rect, circle, arc, slot, spline)`);
     }
   }
   return { ents, cons };

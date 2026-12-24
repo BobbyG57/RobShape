@@ -55,6 +55,7 @@ export const icons = {
   arc: <I><path d="M3 15a8 8 0 0 1 14 0" /><circle cx="3" cy="15" r="1.4" fill={B} /><circle cx="17" cy="15" r="1.4" fill={B} /></I>,
   tangentArc: <I><path d="M3 15h6" /><path d="M9 15a5 5 0 0 0 5-5V5" /><circle cx="9" cy="15" r="1.4" fill={B} /></I>,
   polygon: <I><path d="M10 3l6.5 4v6L10 17l-6.5-4V7z" /><circle cx="10" cy="10" r="1.2" fill={B} /></I>,
+  slot: <I><rect x="2.5" y="6" width="15" height="8" rx="4" /><path d="M6.5 10h7" strokeDasharray="2 1.5" /><circle cx="6.5" cy="10" r="1.2" fill={B} /><circle cx="13.5" cy="10" r="1.2" fill={B} /></I>,
   spline: <I><path d="M3 15c3-9 6 1 9-5s4-3 5-4" /></I>,
   construction: <I><path d="M4 16 16 4" strokeDasharray="2.5 2" /></I>,
   sketchFillet: <I><path d="M4 4v6a6 6 0 0 0 6 6h6" /></I>,
@@ -72,6 +73,9 @@ export const icons = {
   vertical: <I><path d="M10 3v14" /><path d="M7 3h6M7 17h6" /></I>,
   midpoint: <I><path d="M3 15 17 5" /><circle cx="10" cy="10" r="2" fill={B} /></I>,
   tangent: <I><circle cx="10" cy="11" r="5" /><path d="M3 6h14" /></I>,
+  concentric: <I><circle cx="10" cy="10" r="5.6" /><circle cx="10" cy="10" r="2.6" /><path d="M10 1.8v3.4M10 14.8v3.4M1.8 10h3.4M14.8 10h3.4" /></I>,
+  parallel: <I><path d="M4 16 10 4M10 16l6-12" /></I>,
+  perpendicular: <I><path d="M3 16h14M10 16V3" /><path d="M10 12.5h3.5V16" /></I>,
   // assembly
   importStep: <I><path d="M4 3h8l4 4v10H4z" /><path d="M12 3v4h4" /><path d="M10 9v6M7 12l3 3 3-3" /></I>,
   import: <I><path d="M4 3h8l4 4v10H4z" /><path d="M12 3v4h4" /><path d="M10 9v6M7 12l3 3 3-3" /></I>,

@@ -121,7 +121,9 @@ Entities (`ents`) have `id` and `t`:
 
 Optional entity fields: `construction` (never makes regions), `fixed` and `src: {b, e}` (projected from a model edge), and driving dimensions `d` (line length), `dd` (circle diameter), `dr` (arc radius), `dw` and `dh` (older rectangles), `dMode` (`aligned`, `h`, `v`) and `dAt` (where the text sits).
 
-Constraints (`cons`) refer to entities by id and to points as `{e, k}`, where `k` is `p0` or `p1` (ends), `c` (centre) or `s0`, `s1`... (spline points). The sketch origin is `{e: "origin", k: "c"}`. Types: `h`, `v`, `coincident`, `midpoint`, `onCurve`, `equal`, `tangent`, `symmetric`, `angle` and `distance`.
+Constraints (`cons`) refer to entities by id and to points as `{e, k}`, where `k` is `p0` or `p1` (ends), `c` (centre) or `s0`, `s1`... (spline points). The sketch origin is `{e: "origin", k: "c"}`. Types: `h`, `v`, `coincident`, `midpoint`, `onCurve`, `equal`, `tangent`, `parallel`, `perpendicular`, `fix`, `symmetric`, `angle` and `distance`. `parallel` and `perpendicular` take two lines (`e`, `f`). Concentric circles are a `coincident` between two centres.
+
+`fix` holds a whole entity (`e`) or one point (`a`) still. `at` lists where its points were when it was fixed, in the order `p0`, `p1`, `c` (a spline: its points), and `r` is the radius of a circle. Move the geometry and `at` together, or the two conflict.
 
 A `distance` measures between two points (`a`, `b`), a point and a line (`a`, `e`) or two lines (`e`, `f`, kept parallel). `v` is the distance in mm, `s` (1 or -1) the side it is on, `dir` (`h` or `v`, points only) measures just the horizontal or vertical part, and `at` is where the text sits, from the middle of the measured span.
 

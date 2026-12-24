@@ -449,3 +449,35 @@ kbd { font-family: inherit; }
 .dh-head.locked { cursor: not-allowed; }
 .dh-head.locked path { fill: var(--rs-text-muted); stroke: var(--rs-text-muted); }
 .dh-label { position: absolute; left: 0; top: 0; font-size: 12.5px; font-weight: 500; background: rgba(255,255,255,.95); border-radius: 3px; padding: 0 6px; line-height: 20px; box-shadow: var(--rs-shadow); white-space: nowrap; }
+
+/* constraint manager, in the sketch dialog */
+.con-list { font-size: 12px; border: 1px solid var(--rs-border); border-radius: var(--rs-radius); overflow: hidden; }
+.con-head { display: flex; align-items: center; gap: 4px; width: 100%; padding: 6px 8px; font-weight: 600; text-align: left; }
+.con-head em { font-style: normal; font-weight: 400; color: var(--rs-text-muted); }
+.con-head .chev { display: inline-flex; }
+.con-head .chev.open { transform: rotate(90deg); }
+.con-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px 6px; }
+.con-tabs button { font-size: 11px; padding: 2px 7px; border: 1px solid var(--rs-border); border-radius: 10px; color: var(--rs-gray-700); }
+.con-tabs button.on { border-color: var(--rs-primary); background: var(--rs-blue-50); color: var(--rs-blue-700); }
+.con-list ul { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow-y: auto; border-top: 1px solid var(--rs-gray-100); }
+.con-list li { display: flex; align-items: center; min-height: 26px; padding-right: 4px; }
+.con-list li:hover { background: var(--rs-blue-50); }
+.con-list li.on { background: #fff6dc; }
+.con-list li.none { padding: 6px 8px; color: var(--rs-text-muted); }
+.con-list li.none:hover { background: none; }
+.con-item { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 8px; text-align: left; }
+.con-item svg { flex: none; width: 16px; height: 16px; color: var(--rs-blue-700); }
+.con-item .t { flex: none; }
+.con-item .w { min-width: 0; color: var(--rs-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.con-value { flex: none; padding: 1px 5px; border: 1px solid transparent; border-radius: 3px; font-weight: 500; }
+.con-value:hover { border-color: var(--rs-blue-200); color: var(--rs-blue-700); background: white; }
+.con-value.linked { color: var(--rs-blue-700); }
+.con-del { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; color: var(--rs-gray-700); opacity: 0; }
+.con-list li:hover .con-del, .con-del:focus-visible { opacity: 1; }
+.con-del:hover { color: var(--rs-danger); }
+.con-list li.bad .t, .con-list li.bad .con-value, .con-list li.bad svg { color: #d93025; }
+.sk-dim.on { border-color: #e0a100; background: #fff6dc; }
+
+/* a long toolbar scrolls; its main button (Finish sketch) stays in view */
+.tool-slot .tool-group:has(> .primary) { position: sticky; right: 0; background: var(--rs-surface); z-index: 1; }
+@media (max-width: 1450px) { .tool-slot .tool-btn:not(.primary) { padding: 0 5px; } }

@@ -1,7 +1,8 @@
-// Distance dimensions, and over-defined sketches: the solver names the constraints and dimensions that fight, and which one to
+// Distance dimensions, parallel / perpendicular / concentric / fix, slots, and over-defined sketches: the solver names the constraints and dimensions that fight, and which one to
 // delete. Run with `npm run test:sketch`.
 import { ORIGIN, analyzeDof, findConflicts, measureDistance, rectLines, solve, dimItem } from '../src/partstudio/solver';
-import type { DistanceDim, SketchConstraint, SketchEntity } from '../src/model/document';
+import { constraintFor, fillet, lookOf, slot, slotWidth, trim, type ConstraintKind } from '../src/partstudio/sketchOps';
+import type { DistanceDim, PtRef, SketchConstraint, SketchEntity } from '../src/model/document';
 
 let failures = 0;
 const check = (ok: boolean, msg: string) => { console.log((ok ? 'ok   ' : 'FAIL ') + msg); if (!ok) failures++; };
@@ -86,6 +87,93 @@ check(!c.entities.has('origin'), 'the origin is never listed');
   const off = (p: [number, number]) => measureDistance([l1, { id: 'p', t: 'line', p: [p, [p[0] + 1, p[1]]] }], { a: { e: 'p', k: 'p0' }, e: 'l1' })!.v;
   check(near(off(l2.p![0]), 12) && near(off(l2.p![1]), 12), 'a distance between lines keeps them parallel');
   void top;
+}
+
+// parallel, perpendicular, concentric and fix
+{
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+  const line = (id: string, ...p: [number, number][]): SketchEntity => ({ id, t: 'line', p });
+  const dir = (l: SketchEntity) => Math.atan2(l.p![1][1] - l.p![0][1], l.p![1][0] - l.p![0][0]);
+  const make = (kind: ConstraintKind, es: SketchEntity[], ids: string[], pts: PtRef[] = [], cons: SketchConstraint[] = []) => constraintFor(kind, es, ids, pts, cons)!;
+  // from every direction, also from exactly the wrong angle
+  for (const deg of [0, 17, 45, 90, 135, 180, 200, 270]) {
+    const t = (deg * Math.PI) / 180;
+    for (const kind of ['parallel', 'perpendicular'] as const) {
+      const es = [line('a', [0, 0], [30, 0]), line('b', [5, 5], [5 + 20 * Math.cos(t), 5 + 20 * Math.sin(t)])];
+      const cs = make(kind, es, ['a', 'b']);
+      const ok = solve(es, cs), d = dir(es[1]) - dir(es[0]);
+      const off = kind === 'parallel' ? Math.sin(d) : Math.cos(d);
+      const L = Math.hypot(es[1].p![1][0] - es[1].p![0][0], es[1].p![1][1] - es[1].p![0][1]);
+      check(ok && near(off, 0) && L > 10, `${kind} from ${deg} degrees`);
+      if (deg === 17) {
+        check(analyzeDof(es, cs).dof === 7, `${kind} takes one freedom`);
+        check(make(kind, es, ['b', 'a'], [], cs).length === 0, `${kind} is not added twice`);
+      }
+    }
+  }
+  const c1: SketchEntity = { id: 'c1', t: 'circle', c: [0, 0], r: 5 }, c2: SketchEntity = { id: 'c2', t: 'circle', c: [8, 3], r: 9 };
+  const rings = [c1, c2];
+  const con = make('concentric', rings, ['c1', 'c2']);
+  check(solve(rings, con) && near(c1.c![0], c2.c![0]) && near(c1.c![1], c2.c![1]) && near(c2.r!, 9), 'concentric circles share a centre and keep their size');
+  check(lookOf(con[0]) === 'concentric', 'and are listed as concentric');
+  check(constraintFor('concentric', rings, ['c1'], [], []) === null, 'concentric waits for a second pick');
+
+  const es = [line('a', [0, 0], [30, 0]), line('b', [30, 0], [50, 10])];
+  const join: SketchConstraint = { id: 'j', t: 'coincident', a: { e: 'a', k: 'p1' }, b: { e: 'b', k: 'p0' } };
+  const cs = [join, ...make('fix', es, ['a'])];
+  check(analyzeDof(es, cs).dof === 2 && !analyzeDof(es, cs).free.has('a'), 'a fixed line cannot move, what hangs on it still can');
+  es[1].p![0] = [35, 8];
+  solve(es, cs);
+  check(near(es[0].p![1][0], 30) && near(es[1].p![0][0], 30) && near(es[1].p![0][1], 0), 'joined lines come to the fixed one');
+  check(make('fix', es, ['a'], [], cs).length === 0, 'fixing twice adds nothing');
+  es[0].d = 40;
+  solve(es, cs);
+  const bad = findConflicts(es, cs);
+  check(bad.items.length > 0 && bad.fixes.includes(cs[1].id), 'resizing a fixed line is a conflict, and letting it go is a way out');
+  delete es[0].d;
+  solve(es, cs);
+  const pt = make('fix', es, [], [{ e: 'b', k: 'p1' }], cs);
+  check(analyzeDof(es, [...cs, ...pt]).dof === 0, 'fixing the last free point defines the sketch');
+  const disc: SketchEntity = { id: 'd', t: 'circle', c: [3, 4], r: 5 };
+  check(analyzeDof([disc], make('fix', [disc], ['d'])).dof === 0, 'a fixed circle keeps its centre and size');
+  const arc: SketchEntity = { id: 'r', t: 'arc', c: [0, 0], p: [[5, 0], [0, 5]] };
+  const held = make('fix', [arc], ['r']);
+  check(solve([arc], held) && findConflicts([arc], held).items.length === 0 && analyzeDof([arc], held).dof === 0, 'a fixed arc is held without a conflict');
+
+  // trimming the middle out of a fixed line leaves it fixed where it now ends
+  const cut = [line('t', [0, 0], [30, 0]), line('u', [10, -5], [10, 5]), line('v', [20, -5], [20, 5])];
+  const r = trim(cut, make('fix', cut, ['t']), 't', [15, 0]);
+  check(typeof r !== 'string' && solve(r.ents, r.cons) && near(r.ents[0].p![1][0], 10), 'a trimmed fixed line keeps its new end');
+}
+
+// slots
+{
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+  const s = slot([[0, 0], [30, 10]], 8);
+  const es = s.ents;
+  check(solve(es, s.cons) && findConflicts(es, s.cons).items.length === 0, 'a slot solves');
+  check(analyzeDof(es, s.cons).dof === 5, `it can move, turn, and change length and width (${analyzeDof(es, s.cons).dof})`);
+  const pin: SketchConstraint = { id: 'pin', t: 'coincident', a: { e: s.mid.id, k: 'p0' }, b: ORIGIN };
+  const all: SketchConstraint[] = [...s.cons, slotWidth(s.sides, 8), pin, { id: 'h', t: 'h', e: s.mid.id }];
+  s.mid.d = 40;
+  check(solve(es, all) && analyzeDof(es, all).dof === 0, `centre, direction, length and width define it (${analyzeDof(es, all).dof})`);
+  (all.find((c) => c.t === 'distance') as DistanceDim).v = 12;
+  check(solve(es, all), 'a new width solves');
+  const [end, start] = es.filter((e) => e.t === 'arc');
+  const radius = (a: SketchEntity) => Math.hypot(a.p![0][0] - a.c![0], a.p![0][1] - a.c![1]);
+  check(near(radius(end), 6) && near(radius(start), 6) && near(end.c![0], 40), 'both ends follow the width, and turn about the ends of the centreline');
+  const around = slot({ id: 'mine', t: 'line', p: [[0, 0], [0, 20]] }, 6);
+  check(around.ents.length === 4 && around.cons.some((c) => c.t === 'coincident' && c.b.e === 'mine'), 'a slot can go round a line that is already there');
+}
+
+// a rounded corner that is fully dimensioned counts as fully defined
+{
+  const r = rectLines([0, 0], [40, 20], uid);
+  r.ents[0].d = 40;
+  r.ents[1].d = 20;
+  const pin: SketchConstraint = { id: 'pin', t: 'coincident', a: { e: r.ents[0].id, k: 'p0' }, b: ORIGIN };
+  const f = fillet(r.ents, [...r.cons, pin], { e: r.ents[0].id, k: 'p1' }, 3);
+  check(typeof f !== 'string' && solve(f.ents, f.cons) && analyzeDof(f.ents, f.cons).dof === 0, 'a sketch fillet leaves nothing free');
 }
 
 console.log(failures ? `\n${failures} failed` : '\nall passed');

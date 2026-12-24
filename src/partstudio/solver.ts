@@ -1,7 +1,7 @@
 // A small 2D constraint solver for sketches: Gauss-Seidel projection over point coordinates.
 // Each constraint is nudged back to true in turn, with pinned points (the origin, the point being dragged)
 // held still, until nothing moves. Good for the constraints RobShape infers today
-// (coincident, horizontal, vertical, midpoint, point on curve) plus line length and circle diameter.
+// (coincident, horizontal, vertical, midpoint, point on curve, parallel, perpendicular, fixed...) plus line length and circle diameter.
 import type { DistanceDim, PtRef, SketchConstraint, SketchEntity, Vec2 } from '../model/document';
 
 export const ORIGIN: PtRef = { e: 'origin', k: 'c' };
@@ -59,6 +59,29 @@ export function coincidentGroup(cons: SketchConstraint[], r: PtRef): PtRef[] {
   return out;
 }
 
+/** Where a fixed entity or point is held: the `at` and `r` of a fix constraint, taken from the geometry as it is now. */
+export function fixedAt(ents: SketchEntity[], on: { e?: string; a?: PtRef }): { at: Vec2[]; r?: number } | null {
+  if (on.a) { const p = point(ents, on.a); return p && { at: [[p[0], p[1]]] }; }
+  const e = ents.find((x) => x.id === on.e);
+  if (!e) return null;
+  return { at: entityRefs(e).map((r) => [...point(ents, r)!] as Vec2), ...(e.t === 'circle' ? { r: e.r! } : {}) };
+}
+
+/**
+ * The end point two tangent curves share, if they are joined: an end of one that is coincident with an end of
+ * the other, or lies on it.
+ */
+function touching(cons: SketchConstraint[], e: SketchEntity, f: SketchEntity): PtRef | null {
+  const ends = (x: SketchEntity): PtRef[] => (x.t === 'circle' ? [] : [{ e: x.id, k: 'p0' }, { e: x.id, k: 'p1' }]);
+  for (const [x, y] of [[e, f], [f, e]])
+    for (const r of ends(x)) {
+      const group = coincidentGroup(cons, r);
+      if (group.some((g) => g.e === y.id && g.k !== 'c')) return r;
+      if (cons.some((c) => c.t === 'onCurve' && c.e === y.id && group.some((g) => sameRef(g, c.a)))) return r;
+    }
+  return null;
+}
+
 interface Var { e: SketchEntity; get: () => number; set: (v: number) => void }
 
 /** Solver variables: point coordinates and circle radii, minus fixed (projected) entities and pinned keys. */
@@ -92,6 +115,21 @@ function residualFn(ents: SketchEntity[], cons: SketchConstraint[], dims = true)
     const [a, b] = l.p!, L = hyp(a, b) || 1e-12;
     return ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / L;
   };
+  const angleOf = (l: SketchEntity) => Math.atan2(l.p![1][1] - l.p![0][1], l.p![1][0] - l.p![0][0]);
+  const wrap = (d: number) => d - 2 * Math.PI * Math.round(d / (2 * Math.PI));
+  // decided once, before anything moves: where joined tangents touch, and which of the two ways round
+  // (0 or 180 degrees, 90 or 270) parallel and perpendicular lines are nearest to
+  const joint = new Map<string, PtRef | null>();
+  const turn = new Map<string, number>();
+  for (const c of cons) {
+    if (c.t !== 'tangent' && c.t !== 'parallel' && c.t !== 'perpendicular') continue;
+    const e = byId.get(c.e), f = byId.get(c.f);
+    if (!e || !f) continue;
+    if (c.t === 'tangent') { joint.set(c.id, touching(cons, e, f)); continue; }
+    if (e.t !== 'line' || f.t !== 'line') continue;
+    const base = c.t === 'parallel' ? 0 : Math.PI / 2;
+    turn.set(c.id, base + Math.PI * Math.round((angleOf(f) - angleOf(e) - base) / Math.PI));
+  }
   return (): number[] => {
     const out: number[] = [];
     for (const c of cons) {
@@ -130,11 +168,36 @@ function residualFn(ents: SketchEntity[], cons: SketchConstraint[], dims = true)
           let e = byId.get(c.e), f = byId.get(c.f);
           if (!e || !f) break;
           if (f.t === 'line') [e, f] = [f, e];
+          // joined curves are tangent where they meet: the radius there is square to the line, or in line with
+          // the other radius. Comparing distances instead would leave the joint seemingly free to slide.
+          const j = joint.get(c.id), p = j && P(j);
+          if (p && round(f)) {
+            const c1 = f.c!, v: Vec2 = [p[0] - c1[0], p[1] - c1[1]];
+            const [q, w] = e.t === 'line' ? e.p! : [e.c!, p], L = hyp(q, w) || 1e-12;
+            const u: Vec2 = [(w[0] - q[0]) / L, (w[1] - q[1]) / L];
+            out.push(e.t === 'line' ? v[0] * u[0] + v[1] * u[1] : v[0] * u[1] - v[1] * u[0]);
+            break;
+          }
           if (e.t === 'line' && round(f)) out.push(Math.abs(lineDist(e, f.c!)) - radius(f));
           else if (round(e) && round(f)) {
             const d = hyp(e.c!, f.c!);
             out.push(c.inner ? d - Math.abs(radius(e) - radius(f)) : d - radius(e) - radius(f));
           }
+          break;
+        }
+        case 'parallel':
+        case 'perpendicular': {
+          const e = byId.get(c.e), f = byId.get(c.f), to = turn.get(c.id);
+          if (!e || !f || to === undefined) break;
+          // weighted by length like an angle dimension
+          out.push(wrap(angleOf(f) - angleOf(e) - to) * Math.max(1, (hyp(e.p![0], e.p![1]) + hyp(f.p![0], f.p![1])) / 2));
+          break;
+        }
+        case 'fix': {
+          const refs = c.a ? [c.a] : entityRefs(byId.get(c.e!)!);
+          refs.forEach((r, i) => { const p = P(r); if (p && c.at[i]) out.push(p[0] - c.at[i][0], p[1] - c.at[i][1]); });
+          const e = c.e && byId.get(c.e);
+          if (e && e.t === 'circle' && c.r) out.push(e.r! - c.r);
           break;
         }
         case 'symmetric': {
